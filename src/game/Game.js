@@ -358,6 +358,9 @@ export class Game {
     this.ai.setState('attack');
     this.rig.update(dt, { pos: this.ai.pos, yaw: this.ai.yaw, mode: 'attack', lookTarget: cam });
     p.update(dt, { move: { x: 0, y: 0 }, lookDx: 0, lookDy: 0 }, {});
+    // the lantern shakes in Aki's hand: dim, stuttering light so the mask keeps its detail at arm's length
+    p.light.intensity *= 0.22 + 0.12 * Math.abs(Math.sin(t * 37.0)) * (Math.sin(t * 11.0) > -0.3 ? 1 : 0.2);
+    p.paper.emissiveIntensity *= 0.5;
     U.uOpen.value = damp(U.uOpen.value, t > 0.25 ? 1 : 0.3, 10, dt);
     // stitches snap one by one
     const st = U.uStitch.value;
@@ -366,7 +369,8 @@ export class Game {
     R.fear = 1;
     R.flash = t < 0.12 ? 0.6 : damp(R.flash, 0, 6, dt);
     R.red = clamp((t - 0.3) * 1.5, 0, 1);
-    if (t > 1.5) R.fade = clamp((t - 1.5) / 0.6, 0, 1);
+    // the face must always be seen, even if it strikes during a fade-in
+    R.fade = t > 1.5 ? clamp((t - 1.5) / 0.6, 0, 1) : damp(R.fade, 0, 10, dt);
     this.audio.update(dt, this.audioState(1, 1, 1));
     if (t > 2.4 && !this._deadShown) {
       this._deadShown = true;
