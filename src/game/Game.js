@@ -1,5 +1,6 @@
 // Game orchestration: states (title, intro, play, pause, caught, ending), objectives, checkpoints, cutscenes,
 // audio and post-processing drivers.
+import { GF } from '../core/GroundFog.js';
 import { Powers } from './Powers.js';
 import * as THREE from 'three';
 import { World, FOG_COLOR } from '../world/World.js';
@@ -231,6 +232,8 @@ export class Game {
     if (this.state !== 'play' && this.state !== 'pause') this.powers.update(dt, null);
     if (this.state !== 'pause') {
       this.world.update(dt, this.camera.position, p.pos, p.lanternWorld, p.lanternLevel, this.fear);
+      GF.time.value += dt; GF.lantern.value = p.lanternLevel;
+      this.world.grass.update(dt, this.camera, p.pos, this.rig.root.visible ? this.ai.pos : null);
     }
     // creature visibility culling (fog hides it beyond ~60 m)
     this.rig.root.visible = this.state === 'title' || this.ai.distance === undefined || this.ai.distance < 70;

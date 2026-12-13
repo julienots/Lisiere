@@ -41,7 +41,7 @@ async function boot() {
     audio.setVolumes({ master: 1, music: s.music, sfx: s.sfx });
     const q = s.quality === 'auto' ? ui.autoQuality : s.quality;
     if (q !== renderer.quality.name) renderer.setQuality({ ...QUALITY[q], halfFloat: renderer.quality.halfFloat });
-    if (game.world) game.world.vegetation.setDetail(q === 'low');
+    if (game.world) { game.world.vegetation.setDetail(q === 'low'); game.world.grass.setQuality(q); }
   };
   ui.on('settings-changed', applySettings);
   ui.on('click', () => { audio.unlock(); audio.uiClick(); });

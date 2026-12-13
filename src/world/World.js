@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Terrain } from './Terrain.js';
 import { Colliders } from './Colliders.js';
 import { Vegetation } from './Vegetation.js';
+import { Grass } from './Grass.js';
 import { Sky } from './Sky.js';
 import { NavGrid } from './NavGrid.js';
 import { Flame, Fireflies, Embers, updateFire } from './Effects.js';
@@ -37,6 +38,8 @@ export class World {
     this.vegetation = new Vegetation(this.terrain, this.colliders);
     scene.add(this.vegetation.group);
     this.vegetation.setDetail(quality.low);
+    this.grass = new Grass(this.terrain, quality.name);
+    scene.add(this.grass.group);
 
     this.toros = [];
     this._placeProps();

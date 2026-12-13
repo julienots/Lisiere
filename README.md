@@ -49,8 +49,8 @@ cp app/build/outputs/apk/debug/app-debug.apk ../release/Lisiere.apk
 
 ## Organisation
 
-- `src/core` rendu (post-process, brume au sol), entrées, audio synthétisé
-- `src/world` terrain, végétation, props, ciel, navigation
+- `src/core` rendu (post-process, brume au sol animée + brume volumétrique), entrées, audio synthétisé
+- `src/world` terrain, végétation, herbe dense GPU qui se couche sous les pas (Grass.js), props, ciel, navigation
 - `src/creature` modèle, rig procédural et IA de l'Errant
 - `src/player` contrôleur à la première personne et lanterne
 - `src/game` boucle de jeu, cinématiques, fin

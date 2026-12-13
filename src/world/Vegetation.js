@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mulberry32, fbm, smoothstep } from './Noise.js';
-import { barkTexture, foliageTexture, fernTexture, grassTexture, bambooLeafTexture } from './Textures.js';
+import { barkTexture, foliageTexture, fernTexture, bambooLeafTexture } from './Textures.js';
 import { MAP_HALF, PLAY_RADIUS, TORO, HOUSES, SHRINE, TORII, WELL, START, GRASS_ZONES, BAMBOO, RIDGE, pathField, streamField, grassAt } from './Layout.js';
 
 const CHUNK = 40;
@@ -374,35 +374,7 @@ export class Vegetation {
     ferns.build(this.group);
     this.sets.push(ferns);
 
-    // --- susuki grass in hiding zones (dense, tall: hides a crouched player)
-    const grassMat = new THREE.MeshStandardMaterial({ map: grassTexture(), alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.9, color: 0xb0a080 });
-    addWind(grassMat, { heightScale: 1.3, amount: 0.28, freq: 1.1, push: 0.9 });
-    const grass = new Chunked(crossedCards(1.3, 1.45, 3), grassMat, 'susuki', { maxDist: 60 });
-    for (const z0 of GRASS_ZONES) {
-      const n = Math.floor(z0.r * z0.r * 1.6);
-      for (let i = 0; i < n; i++) {
-        const a = r() * 6.28, d = Math.sqrt(r()) * z0.r;
-        const x = z0.x + Math.cos(a) * d, z = z0.z + Math.sin(a) * d;
-        if (pathField(x, z) < 0.3 || streamField(x, z) < 0.5) continue;
-        const y = T.heightAt(x, z);
-        const sc = (0.75 + r() * 0.5) * (0.65 + 0.35 * (1 - d / z0.r));
-        q.setFromEuler(e.set((r() - 0.5) * 0.15, r() * 6.28, (r() - 0.5) * 0.15));
-        m4.compose(p.set(x, y - 0.05, z), q, s.set(sc, sc, sc));
-        grass.add(m4);
-      }
-    }
-    // a few scattered tufts everywhere so the zones do not read as islands
-    for (let i = 0; i < 900; i++) {
-      const x = (r() * 2 - 1) * PLAY_RADIUS, z = (r() * 2 - 1) * PLAY_RADIUS;
-      if (this._blocked(x, z, 0.4)) continue;
-      const y = T.heightAt(x, z);
-      const sc = 0.35 + r() * 0.35;
-      q.setFromEuler(e.set(0, r() * 6.28, 0));
-      m4.compose(p.set(x, y - 0.04, z), q, s.set(sc, sc, sc));
-      grass.add(m4);
-    }
-    grass.build(this.group);
-    this.sets.push(grass);
+    // (grass, tall susuki included, is drawn by Grass.js)
 
     // --- rocks (mossy); big ones collide
     const rockMat = new THREE.MeshStandardMaterial({ color: 0x6f6d66, roughness: 0.9, flatShading: false });
@@ -460,7 +432,7 @@ export class Vegetation {
   }
 
   setDetail(low) {
-    for (const s of this.sets) if (/fern|susuki|rock|log/.test(s.name)) s.thin(low ? 0.55 : 1);
+    for (const s of this.sets) if (/fern|rock|log/.test(s.name)) s.thin(low ? 0.55 : 1);
   }
 
   stats() { return this.sets.map(s => `${s.name}:${s.count}`).join(' '); }
