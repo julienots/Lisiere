@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "terrain_adaptive_rig"
+version = "1.0.1"
+name = "Terrain Adaptive Rig"
+tagline = "Bakes locomotion onto real terrain per surface"
+maintainer = "Blender Rig Master"
+type = "add-on"
+tags = ["Animation", "Rigging"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Writes the optional footstep events JSON file"
