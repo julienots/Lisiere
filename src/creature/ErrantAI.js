@@ -233,7 +233,7 @@ export class ErrantAI {
       }
       case 'recoil': {
         mode = 'recoil'; look = V(pp.x, pp.y + 1.3, pp.z);
-        const from = nearFire || lit[0] || pp;
+        const from = nearFire || this._recoilFrom || lit[0] || pp;
         if (!this._away || this.stateT < dt * 1.5) {
           const dir = this.pos.clone().sub(from).setY(0); if (dir.lengthSq() < 1e-4) dir.set(1, 0, 0);
           this._away = this.randomWanderGoal(this.pos.clone().addScaledVector(dir.normalize(), 16), 5);
@@ -241,8 +241,8 @@ export class ErrantAI {
         this.followPath(this._away, 1.8, dt, 1.0);
         const want = Math.atan2(from.x - this.pos.x, from.z - this.pos.z);
         this.yaw += clamp(angleDiff(want, this.yaw), -3 * dt, 3 * dt);   // backs away facing the fire
-        if (this.stateT > 3.5 && !nearFire) { this.calmT = 15; this.setState('wander'); }
-        if (this.stateT > 9) { this.calmT = 15; this.setState('wander'); this._wgoal = this._away; }
+        if (this.stateT > 3.5 && !nearFire) { this.calmT = 15; this._recoilFrom = null; this.setState('wander'); }
+        if (this.stateT > 9) { this.calmT = 15; this._recoilFrom = null; this.setState('wander'); this._wgoal = this._away; }
         break;
       }
       case 'attack': {
@@ -256,8 +256,15 @@ export class ErrantAI {
         mode = 'frozen'; this.speed = 0;
         break;
       }
+      case 'sealed': {
+        // pinned by the ofuda: rigid, shuddering, the stitches straining; then it backs away from the player
+        mode = 'frozen'; this.speed = 0;
+        look = V(pp.x, pp.y + 1.3, pp.z);
+        if (this.stateT > 4.5) { this._recoilFrom = pp.clone(); this.setState('recoil'); }
+        break;
+      }
     }
-    if (nearFire && S !== 'attack' && S !== 'banished' && S !== 'recoil' && S !== 'dormant') this.setState('recoil');
+    if (nearFire && S !== 'attack' && S !== 'banished' && S !== 'recoil' && S !== 'dormant' && S !== 'sealed') this.setState('recoil');
     this.mode = mode;
     this.lookTarget = look;
 
@@ -276,6 +283,12 @@ export class ErrantAI {
       this.clickT = 2 + Math.random() * 5;
       if (dist < 30) this.audio?.errantClick(head);
     }
+  }
+
+  // struck by an ofuda
+  seal(game) {
+    this.setState('sealed');
+    this.speed = 0; this.path = null;
   }
 
   spotted(game) {
@@ -309,7 +322,7 @@ export class ErrantAI {
         break;
       }
     }
-    if (this.hunt && this.state !== 'attack' && this.state !== 'banished' && this.state !== 'recoil' && this.state !== 'scream') {
+    if (this.hunt && !['attack', 'banished', 'recoil', 'scream', 'sealed'].includes(this.state)) {
       this.awareness = 1; this.lastKnown.copy(player.pos);
       if (this.state !== 'chase' && !player.hidden) this.setState('chase');
     }

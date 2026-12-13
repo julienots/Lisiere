@@ -24,7 +24,7 @@ export class Renderer {
     this.scale = 1;            // dynamic resolution factor
     this.post = true;
     this.fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.fx = { fear: 0, fade: 0, exposure: 1.35, flash: 0, red: 0, time: 0, letterbox: 0, desat: 0 };
+    this.fx = { fear: 0, fade: 0, exposure: 1.35, flash: 0, red: 0, time: 0, letterbox: 0, desat: 0, sight: 0 };
 
     this.brightMat = new THREE.ShaderMaterial({
       uniforms: { tSrc: { value: null }, uThreshold: { value: 0.9 } },
@@ -54,11 +54,11 @@ void main(){ vec2 o = uTexel * uOff;
     this.compMat = new THREE.ShaderMaterial({
       uniforms: {
         tScene: { value: null }, tBloom: { value: null }, uFear: { value: 0 }, uFade: { value: 0 }, uExposure: { value: 1 },
-        uTime: { value: 0 }, uFlash: { value: 0 }, uRed: { value: 0 }, uAspect: { value: 1 }, uLetter: { value: 0 }, uDesat: { value: 0 }, uBloomK: { value: 0.9 },
+        uTime: { value: 0 }, uFlash: { value: 0 }, uRed: { value: 0 }, uAspect: { value: 1 }, uLetter: { value: 0 }, uDesat: { value: 0 }, uBloomK: { value: 0.9 }, uSight: { value: 0 },
       },
       vertexShader: FS_VERT,
       fragmentShader: `
-uniform sampler2D tScene, tBloom; uniform float uFear, uFade, uExposure, uTime, uFlash, uRed, uAspect, uLetter, uDesat, uBloomK; varying vec2 vUv;
+uniform sampler2D tScene, tBloom; uniform float uFear, uFade, uExposure, uTime, uFlash, uRed, uAspect, uLetter, uDesat, uBloomK, uSight; varying vec2 vUv;
 vec3 aces(vec3 x){ const float a=2.51,b=0.03,c=2.43,d=0.59,e=0.14; return clamp((x*(a*x+b))/(x*(c*x+d)+e),0.0,1.0); }
 float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233)))*43758.5453); }
 vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(c, vec3(1.0/2.4)) - 0.055, step(0.0031308, c)); }
@@ -79,9 +79,19 @@ void main(){
   // fear desaturation with a cold tint
   float l = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(col, vec3(l) * vec3(0.92, 0.98, 1.06), clamp(uDesat + uFear * 0.35, 0.0, 1.0));
+  // 霊視 spirit sight: the living world drains to cold ink, only spirits keep their colour (the red
+  // silhouette is drawn additively and is far brighter than the scene, so it survives the grade)
+  if (uSight > 0.001) {
+    float sl = dot(col, vec3(0.299, 0.587, 0.114));
+    vec3 ink = vec3(sl * 0.55) * vec3(0.78, 0.92, 1.12);
+    float mx = max(col.g, col.b);
+    float spiritK = smoothstep(0.08, 0.2, col.r) * (1.0 - smoothstep(0.22, 0.38, mx / max(col.r, 1e-3)));  // only deep reds
+    col = mix(col, mix(ink, col, spiritK), uSight);
+    col += vec3(0.03, 0.045, 0.07) * uSight * smoothstep(0.25, 0.75, length(cc)) * (0.75 + 0.25 * sin(uTime * 1.7));
+  }
   // vignette, stronger with fear
   float v = smoothstep(0.85, 0.2, length(cc * vec2(uAspect * 0.85, 1.0)));
-  col *= mix(1.0, v, 0.55 + uFear * 0.35);
+  col *= mix(1.0, v, 0.55 + uFear * 0.35 + uSight * 0.3);
   col = mix(col, vec3(0.35, 0.0, 0.0), uRed * (1.0 - v) * 0.8);
   col += vec3(uFlash);
   col = toSRGB(col);
@@ -180,7 +190,7 @@ void main(){ gl_FragColor = vec4(pow(aces(texture2D(tSrc, vUv).rgb), vec3(1.0/2.
     const U = this.compMat.uniforms;
     U.tScene.value = T.scene.texture; U.tBloom.value = T.levels[0].texture;
     U.uFear.value = fx.fear; U.uFade.value = fx.fade; U.uExposure.value = fx.exposure; U.uTime.value = fx.time;
-    U.uFlash.value = fx.flash; U.uRed.value = fx.red; U.uLetter.value = fx.letterbox; U.uDesat.value = fx.desat;
+    U.uFlash.value = fx.flash; U.uRed.value = fx.red; U.uLetter.value = fx.letterbox; U.uDesat.value = fx.desat; U.uSight.value = fx.sight;
     this._pass(this.compMat, null);
   }
 

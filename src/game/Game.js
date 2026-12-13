@@ -1,5 +1,6 @@
 // Game orchestration: states (title, intro, play, pause, caught, ending), objectives, checkpoints, cutscenes,
 // audio and post-processing drivers.
+import { Powers } from './Powers.js';
 import * as THREE from 'three';
 import { World, FOG_COLOR } from '../world/World.js';
 import { Player } from '../player/Player.js';
@@ -17,6 +18,7 @@ const INTRO = [
   'Il y a cent ans, les moines ont cousu la gueule de l\'Errant avec quatre fils vermillon, et lui ont posé un masque pour qu\'il oublie sa faim.',
   'Ce soir, les quatre tōrō qui tiennent la couture se sont éteints. Les fils ont lâché.',
   'Tu es Aki, gardienne du sanctuaire. Rallume les quatre lanternes de pierre, puis rejoins le torii avant l\'aube.',
+  'Le sanctuaire t\'a laissé deux dons. Le 霊視, l\'œil des esprits, qui le montre à travers la brume. Et les ofuda, qui le scellent un instant si tu l\'affrontes de près.',
   'Ta lanterne te guide. Elle le guide aussi.',
 ];
 
@@ -54,6 +56,7 @@ export class Game {
       if (this.player && settingsVib(this.ui) && pos.distanceTo(this.player.pos) < 12 && navigator.vibrate) navigator.vibrate(Math.round(10 + intensity * 25));
     };
     this.player = new Player(this.camera, this.world, this.audio);
+    this.powers = new Powers(this);
     onProgress(0.92, 'Le brouillard monte…');
     // pre-compile shaders for everything visible later (avoids hitches on first sight)
     this.rig.place(V(2, this.world.terrain.heightAt(2, 70), 70), 0);
@@ -110,6 +113,7 @@ export class Game {
     this.ai.calmT = 45; this.ai.fakeT = 20; this.ai.screamCooldown = 0;
     this.model.uniforms.uStitch.value = [0, 0, 0, 0];
     this.finalChase = false;
+    this.powers.reset();
     this.spawnPlayer();
     this.ui.toast('Trouve les quatre tōrō. Suis les ofuda.', 6);
   }
@@ -221,6 +225,7 @@ export class Game {
       // keep the world alive but slow under menus
     }
     const p = this.player;
+    if (this.state !== 'play' && this.state !== 'pause') this.powers.update(dt, null);
     if (this.state !== 'pause') {
       this.world.update(dt, this.camera.position, p.pos, p.lanternWorld, p.lanternLevel, this.fear);
     }
@@ -256,6 +261,8 @@ export class Game {
     this.input.sensitivity = s.sens; this.input.invertY = s.inv;
     p.update(dt, inp, { vibration: s.vib });
     R.fade = damp(R.fade, 0, 1.5, dt);
+    this.powers.update(dt, inp);
+    this.ui.setPowers(this.powers.hud());
 
     // tōrō interaction
     let prompt = '', near = null;
@@ -330,6 +337,7 @@ export class Game {
     st[t.def.id] = 1;
     this.model.uniforms.uFlash.value = 2.5;
     this.ai.aggression = lit / 4;
+    this.powers.onToroLit();
     if (this.ai.state === 'wander' || this.ai.state === 'dormant' || this.ai.state === 'search') {
       this.ai.lastKnown.copy(t.pos);
       this.ai.setState('investigate');
@@ -395,6 +403,7 @@ export class Game {
     this._deadShown = false;
     this.player.locked = false;
     this.player.lookOverride = null;
+    this.powers.onRespawn();
     this.spawnPlayer();
   }
 
@@ -480,7 +489,7 @@ export class Game {
       errantPos: this.rig.headWorld(V()), errantVisible: this.ai.seen,
       threat, heartbeat, stamina: p.stamina, wind: 0.45 + Math.sin(this.time * 0.05) * 0.2,
       inGrass: p.inGrass, playerSpeed: p.speed,
-      litLanterns: this.world.litToroPositions(), dawn: this.dawn, errantBreathing: breathing * (this.ai.distance < 35 ? 1 : 0),
+      litLanterns: this.world.litToroPositions(), dawn: this.dawn, sight: this.powers ? this.powers.sightLevel : 0, gutter: this.gutter || 0, errantBreathing: breathing * (this.ai.distance < 35 ? 1 : 0),
     };
   }
 }

@@ -227,9 +227,9 @@ export class AudioEngine {
     // The summed buses reach +12 dB in a chase; the trim keeps the compressors in their gentle range (no pumping).
     this.masterVol = ctx.createGain(); this.masterVol.gain.value = this._vol.master;
     const dcb = ctx.createBiquadFilter(); dcb.type = 'highpass'; dcb.frequency.value = 18; dcb.Q.value = 0.6;
-    const trim = ctx.createGain(); trim.gain.value = 0.42;
+    const trim = ctx.createGain(); trim.gain.value = 0.8;
     const glue = ctx.createDynamicsCompressor();
-    glue.threshold.value = -16; glue.knee.value = 12; glue.ratio.value = 2.5; glue.attack.value = 0.015; glue.release.value = 0.3;
+    glue.threshold.value = -24; glue.knee.value = 12; glue.ratio.value = 3; glue.attack.value = 0.015; glue.release.value = 0.3;
     const lim = ctx.createDynamicsCompressor();
     lim.threshold.value = -6; lim.knee.value = 3; lim.ratio.value = 14; lim.attack.value = 0.003; lim.release.value = 0.25;
     const pre = ctx.createGain(); pre.gain.value = 0.5;
@@ -504,7 +504,12 @@ export class AudioEngine {
   }
   /** Cached clickTrain variations (8 per call site). */
   _ct(key, dur, events) { return this._cached(key, 8, () => clickTrain(this.ctx, dur, events())); }
-  _shaper(v, curve) { const w = this._n(v, this.ctx.createWaveShaper()); w.curve = curve || this.distSoft; return w; }
+  _shaper(v, curve) {
+    const w = this._n(v, this.ctx.createWaveShaper()); w.curve = curve || this.distSoft;
+    // hard clipping without oversampling aliases into a gritty digital crackle; rare voices, so 2x is affordable
+    w.oversample = w.curve === this.distHard ? '2x' : 'none';
+    return w;
+  }
 
   // ------------------------------------------------------------------ ambience
   _buildWind() {
@@ -1665,6 +1670,328 @@ export class AudioEngine {
         return;
       }
       default:
+    }
+  }
+
+  // ------------------------------------------------------------------ talismans (ofuda)
+  /** Player flings a paper talisman: paper snap + whoosh + whispered syllable. Close and dry. */
+  ofudaThrow() {
+    const v = this._voice(4, 1.0, { verb: 0.04, pan: 0.12 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx;
+    // paper snap
+    this._bufThrough(v, this._ct('ofudaSnap', 0.08, () => [
+      { t: 0, amp: 0.9, noise: 0.0012, rings: [[rand(2600, 3400), 0.25, 0.004]] },
+      { t: rand(0.006, 0.012), amp: 0.5, noise: 0.0008 },
+      { t: rand(0.018, 0.03), amp: 0.25, noise: 0.002 },
+    ]), t, [['highpass', 1400, 0.7], ['lowpass', 9000, 0.7]], 0.32);
+    this._burst(v, t, { type: 'bandpass', f: 2800, Q: 0.9, a: 0.002, rel: 0.05, amp: 0.12 });
+    // whoosh, sweeping across to the right
+    const sp = this._n(v, ctx.createStereoPanner()); sp.connect(v.out);
+    sp.pan.setValueAtTime(-0.15, t); sp.pan.linearRampToValueAtTime(0.6, t + 0.35);
+    this._burst(v, t + 0.015, { type: 'bandpass', f: 450, f2: 2600, Q: 1.3, a: 0.11, rel: 0.24, amp: 0.34, dest: sp });
+    this._burst(v, t + 0.03, { type: 'highpass', f: 3500, Q: 0.7, a: 0.08, rel: 0.12, amp: 0.05, dest: sp });
+    // whispered syllable ("ha" / "on" / "kan")
+    const ts = t + 0.05, [F1, F2] = pick([[720, 1240], [480, 820], [650, 1100]]);
+    const vow = this._n(v, this._g(0)); vow.connect(v.out);
+    const hp = this._n(v, this._f('highpass', 380, 0.7));
+    const b1 = this._n(v, this._f('bandpass', F1, 5)), b2 = this._n(v, this._f('bandpass', F2, 7));
+    const g1 = this._n(v, this._g(1.5)), g2 = this._n(v, this._g(1.0));
+    hp.connect(b1); hp.connect(b2); b1.connect(g1); b2.connect(g2); g1.connect(vow); g2.connect(vow);
+    this._noise(v, ts, 0.4).connect(hp);
+    this._env(vow.gain, ts, 0.03, 0.42, 0.07, 0.18);
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(rand(140, 160), ts); o.frequency.linearRampToValueAtTime(rand(115, 128), ts + 0.28);
+    const ob = this._n(v, this._f('bandpass', F1, 3)); const og = this._n(v, this._g(0));
+    this._env(og.gain, ts, 0.04, 0.035, 0.06, 0.16);
+    o.connect(ob); ob.connect(og); og.connect(v.out);
+    this._src(v, o, ts, ts + 0.35);
+  }
+
+  /** Talisman strikes the creature at pos: paper burning, struck rin bell (long decay), pained hiss/groan. */
+  ofudaSeal(pos) {
+    const spatial = vecOk(pos);
+    const base = { ref: 4, rolloff: 0.9, verb: 0.45, model: 'HRTF' };
+    const v = this._voice(5, 5.2, spatial ? { pos, ...base } : { verb: 0.45 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx;
+    // ignition "fwump"
+    this._burst(v, t, { type: 'lowpass', f: 300, f2: 1600, Q: 0.8, a: 0.03, rel: 0.35, amp: 0.38, buf: this.pink });
+    // burning paper: soft fire crackle sped up, bandlimited (no harsh digital edge)
+    const fire = ctx.createBufferSource(); fire.buffer = this.fireBuf; fire.loop = true; fire.playbackRate.value = rand(1.5, 1.8);
+    const fh = this._n(v, this._f('highpass', 700, 0.7)), fl = this._n(v, this._f('lowpass', 5500, 0.6)), fg = this._n(v, this._g(0));
+    this._env(fg.gain, t, 0.06, 0.32, 0.9, 1.3);
+    fire.connect(fh); fh.connect(fl); fl.connect(fg); fg.connect(v.out);
+    this._src(v, fire, t, t + 2.5);
+    this._burst(v, t + 0.02, { type: 'bandpass', f: 4500, Q: 0.6, a: 0.15, hold: 0.6, rel: 1.0, amp: 0.035 });
+    // struck rin
+    this._bell(v, t + 0.015, rand(990, 1060), 0.17, AudioEngine.RIN);
+    // pained hiss
+    const th = t + 0.08;
+    this._burst(v, th, { type: 'bandpass', f: 3300, f2: 2200, Q: 1.4, a: 0.05, hold: 0.35, rel: 0.6, amp: 0.3 });
+    // groan: falling saw through soft saturation and two formants
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(rand(95, 110), th + 0.1); o.frequency.exponentialRampToValueAtTime(rand(50, 58), th + 1.4);
+    const jit = ctx.createOscillator(); jit.frequency.value = rand(7, 11); const jg = this._n(v, this._g(25)); jit.connect(jg); jg.connect(o.detune);
+    const sh = this._shaper(v);
+    const sum = this._n(v, this._g(1)), env = this._n(v, this._g(0));
+    for (const [f, q, a] of [[450, 4, 1], [1100, 5, 0.55]]) { const bp = this._n(v, this._f('bandpass', f, q)); const g = this._n(v, this._g(a)); sh.connect(bp); bp.connect(g); g.connect(sum); }
+    const pre = this._n(v, this._g(0.6)); o.connect(pre); pre.connect(sh);
+    sum.connect(env); env.connect(v.out);
+    this._env(env.gain, th + 0.1, 0.18, 0.32, 0.5, 0.7);
+    this._src(v, o, th + 0.1, th + 1.6); this._src(v, jit, th + 0.1, th + 1.6);
+  }
+
+  /** Picking up a talisman at a jizō: paper rustle + tiny bell. */
+  ofudaPickup() {
+    const v = this._voice(3, 1.6, { verb: 0.1, pan: 0.05 });
+    if (!v) return;
+    const t = v.t0;
+    this._bufThrough(v, this._ct('ofudaRustle', 0.3, () => grainEvents(24, 0.24, { amp: 0.4, noise: [0.001, 0.004], shape: 1 })), t, [['bandpass', 3000, 0.8], ['lowpass', 8000, 0.7]], 0.22);
+    this._burst(v, t, { type: 'bandpass', f: 2400, Q: 0.8, a: 0.05, hold: 0.06, rel: 0.15, amp: 0.07 });
+    this._bell(v, t + 0.12, rand(2300, 2500), 0.05, AudioEngine.RIN.map(([r, a, d, b]) => [r, a, d * 0.32, b]));
+  }
+
+  // ------------------------------------------------------------------ spirit sight (霊視)
+  /** Toggle spirit sight. One-shot inhale (on) / exhale (off); the continuous layer follows s.sight in update(). */
+  spiritSight(on) {
+    this._sightOn = !!on;
+    const v = this._voice(4, 1.6, { verb: 0.15 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx;
+    if (on) {
+      this._burst(v, t, { type: 'bandpass', f: 320, f2: 1900, Q: 1.1, a: 0.55, rel: 0.3, amp: 0.26, buf: this.pink });
+      this._burst(v, t + 0.1, { type: 'highpass', f: 2500, Q: 0.7, a: 0.5, rel: 0.2, amp: 0.05 });
+      const o = ctx.createOscillator(); o.frequency.setValueAtTime(55, t); o.frequency.exponentialRampToValueAtTime(105, t + 0.7);
+      const g = this._n(v, this._g(0)); this._env(g.gain, t, 0.5, 0.12, 0.05, 0.4);
+      o.connect(g); g.connect(v.out); this._src(v, o, t, t + 1.1);
+    } else {
+      this._burst(v, t, { type: 'bandpass', f: 1500, f2: 420, Q: 1.0, a: 0.05, hold: 0.25, rel: 0.7, amp: 0.22, buf: this.pink });
+      this._burst(v, t + 0.02, { type: 'highpass', f: 1800, Q: 0.7, a: 0.08, hold: 0.1, rel: 0.4, amp: 0.035 });
+    }
+  }
+
+  _sightMix(dt) {
+    if (!this.musLP) return;
+    const target = this._sightOn === false ? 0 : c01(this._s.sight);
+    this._sightS += (target - this._sightS) * (1 - Math.exp(-dt * 5));
+    if (Math.abs(target - this._sightS) < 1e-3) this._sightS = target;
+    const S = this._sightS;
+    const f = 20000 * Math.pow(800 / 20000, S);
+    this._set(this.musLP.frequency, f, 0.12); this._set(this.ambLP.frequency, f, 0.12); this._set(this.verbLP.frequency, f, 0.12);
+    this._set(this.heartBus.gain, 0.9 * (1 + 0.7 * S), 0.2);
+    const now = this.ctx.currentTime;
+    if (S > 0.002) {
+      if (!this._sightBed) this._sightBuild();
+      this._sightLast = now;
+      this._set(this._sightBed.out.gain, 0.09 * S, 0.15);
+      this._set(this._sightBed.tin.gain, 0.0045 * S * S, 0.3);
+    } else if (this._sightBed) {
+      this._set(this._sightBed.out.gain, 0, 0.15); this._set(this._sightBed.tin.gain, 0, 0.15);
+      if (now - this._sightLast > 1.5) this._sightTeardown(false);
+    }
+  }
+
+  _sightBuild() {
+    const ctx = this.ctx, B = { nodes: [], srcs: [], whis: [] };
+    const g = (v) => { const n = this._g(v); B.nodes.push(n); return n; };
+    const f = (t, fr, q) => { const n = this._f(t, fr, q); B.nodes.push(n); return n; };
+    B.out = g(0);
+    const lp = f('lowpass', 5500, 0.6); B.out.connect(lp); lp.connect(this.sfxBus);
+    const vs = g(0.45); B.out.connect(vs); vs.connect(this.verbSfx);
+    // faint tinnitus
+    const o = ctx.createOscillator(); o.frequency.value = rand(6600, 7200);
+    const vib = ctx.createOscillator(); vib.frequency.value = 0.27; const vg = g(12); vib.connect(vg); vg.connect(o.detune);
+    B.tin = g(0); o.connect(B.tin); B.tin.connect(this.sfxBus);
+    B.srcs.push(o, vib); B.nodes.push(o, vib);
+    // bed of indistinct whispers, panned around
+    const nz = ctx.createBufferSource(); nz.buffer = this.white; nz.loop = true; B.srcs.push(nz); B.nodes.push(nz);
+    const hp = f('highpass', 450, 0.7); nz.connect(hp);
+    for (let i = 0; i < 3; i++) {
+      const F1 = f('bandpass', 500, 5), F2 = f('bandpass', 1500, 7), g1 = g(1.4), g2 = g(1.0), vow = g(0);
+      const pan = ctx.createStereoPanner(); pan.pan.value = rand(-0.9, 0.9); B.nodes.push(pan);
+      hp.connect(F1); hp.connect(F2); F1.connect(g1); F2.connect(g2); g1.connect(vow); g2.connect(vow); vow.connect(pan); pan.connect(B.out);
+      B.whis.push({ F1, F2, vow, pan, next: 0 });
+    }
+    const t = ctx.currentTime;
+    for (const s of B.srcs) s.start(t, s.buffer ? Math.random() * 1.5 : 0);
+    this._sightBed = B;
+  }
+
+  _sightTeardown(immediate) {
+    const B = this._sightBed; if (!B) return;
+    this._sightBed = null;
+    if (!this.ctx) return;
+    const t = this._now();
+    this._holdRamp(B.out.gain, t, 0, 0.08); this._holdRamp(B.tin.gain, t, 0, 0.08);
+    for (const s of B.srcs) { try { s.stop(immediate ? undefined : t + 0.12); } catch (e) { /* */ } }
+    const nodes = B.nodes;
+    B.srcs[0].onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (e) { /* */ } } };
+    this._last.delete(B.out.gain); this._last.delete(B.tin.gain);
+  }
+
+  _schedSight(now, ahead) {
+    const B = this._sightBed; if (!B) return;
+    for (const w of B.whis) {
+      if (w.next < now + this._lead) w.next = now + this._lead + rand(0, 0.4);
+      while (w.next < ahead) {
+        const tt = w.next;
+        if (Math.random() < 0.18) { // pause between phrases; drift to another place around the player
+          w.pan.pan.setTargetAtTime(rand(-0.95, 0.95), tt, 0.8);
+          w.vow.gain.setTargetAtTime(0, tt, 0.05);
+          w.next = tt + rand(0.4, 1.5);
+          continue;
+        }
+        const sd = rand(0.1, 0.24), [a, b] = pick(VOWELS);
+        w.F1.frequency.setTargetAtTime(a * rand(0.9, 1.1), tt, 0.025);
+        w.F2.frequency.setTargetAtTime(b * rand(0.9, 1.1), tt, 0.025);
+        // setTarget-only syllable envelope: continuous even when syllables overlap
+        w.vow.gain.setTargetAtTime(rand(0.35, 0.8), tt, sd * 0.12);
+        w.vow.gain.setTargetAtTime(0.03, tt + sd * 0.4, sd * 0.2);
+        w.next = tt + sd;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------ apparition
+  /** Creature glimpsed at the fog edge: low sub swell + breathy reversed whisper rising (dread, not a jumpscare). */
+  apparition(pos) {
+    const spatial = vecOk(pos);
+    const v = this._voice(4, 2.0, spatial ? { pos, ref: 8, rolloff: 0.7, verb: 0.6, model: 'HRTF' } : { verb: 0.6 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx, D = 1.5;
+    // sub swell (+ octave and soft saturation so phone speakers get a hint of it)
+    const sh = this._shaper(v); const lp = this._n(v, this._f('lowpass', 260, 0.7)); sh.connect(lp);
+    const sg = this._n(v, this._g(0)); lp.connect(sg); sg.connect(v.out);
+    sg.gain.setValueAtTime(0, t); sg.gain.linearRampToValueAtTime(0.32, t + 1.1);
+    this._decay(sg.gain, t + 1.1, 0.32, 0.12, t + D + 0.05);
+    for (const [fr, a] of [[rand(34, 38), 0.8], [rand(68, 74), 0.4]]) {
+      const o = ctx.createOscillator(); o.frequency.value = fr; const og = this._n(v, this._g(a)); o.connect(og); og.connect(sh);
+      this._src(v, o, t, t + D + 0.1);
+    }
+    // reversed whisper: exponential swell, formants gliding, then a soft cut
+    const hp = this._n(v, this._f('highpass', 500, 0.7));
+    this._noise(v, t, D + 0.1).connect(hp);
+    const F1 = this._n(v, this._f('bandpass', 380, 5)), F2 = this._n(v, this._f('bandpass', 2100, 6));
+    F1.frequency.setValueAtTime(380, t); F1.frequency.linearRampToValueAtTime(720, t + D);
+    F2.frequency.setValueAtTime(2100, t); F2.frequency.linearRampToValueAtTime(1150, t + D);
+    const env = this._n(v, this._g(0));
+    const g1 = this._n(v, this._g(1.4)), g2 = this._n(v, this._g(1.0));
+    hp.connect(F1); hp.connect(F2); F1.connect(g1); F2.connect(g2); g1.connect(env); g2.connect(env);
+    const sib = this._n(v, this._f('highpass', 5000, 0.7)), sbg = this._n(v, this._g(0.12)); hp.connect(sib); sib.connect(sbg); sbg.connect(env);
+    env.connect(v.out);
+    const N = 64, curve = new Float32Array(N);
+    for (let i = 0; i < N; i++) { const x = i / (N - 1); curve[i] = 0.4 * (Math.exp(3.2 * x) - 1) / (Math.exp(3.2) - 1); }
+    env.gain.setValueCurveAtTime(curve, t, D - 0.12);
+    env.gain.setValueAtTime(0.4, t + D - 0.12 + 1e-4);
+    env.gain.linearRampToValueAtTime(0, t + D);
+  }
+
+  /** The apparition disappears: inhaled "fwoop" + air sucked away. */
+  vanish(pos) {
+    const spatial = vecOk(pos);
+    const v = this._voice(3, 1.3, spatial ? { pos, ref: 6, rolloff: 0.8, verb: 0.5, model: 'HRTF' } : { verb: 0.5 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx;
+    this._burst(v, t, { type: 'bandpass', f: 600, f2: 2600, Q: 1.1, a: 0.28, rel: 0.14, amp: 0.3, buf: this.pink });
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(170, t + 0.1); o.frequency.exponentialRampToValueAtTime(55, t + 0.45);
+    const og = this._n(v, this._g(0)); this._env(og.gain, t + 0.1, 0.12, 0.18, 0, 0.25);
+    o.connect(og); og.connect(v.out); this._src(v, o, t + 0.1, t + 0.5);
+    const air = this._burst(v, t + 0.25, { type: 'lowpass', f: 8000, f2: 1200, Q: 0.6, a: 0.02, rel: 0.6, amp: 0.07 });
+    air.fl.Q.value = 0.6;
+  }
+
+  // ------------------------------------------------------------------ lantern guttering
+  _gutterMix(dt) {
+    if (!this._built) return;
+    const target = c01(this._s.gutter);
+    this._gutS += (target - this._gutS) * (1 - Math.exp(-dt * 4));
+    if (target === 0 && this._gutS < 1e-3) this._gutS = 0;
+    const now = this.ctx.currentTime;
+    if (this._gutS > 0.01) {
+      if (!this._gut) this._gutBuild();
+      this._gutLast = now;
+    } else if (this._gut && now - this._gutLast > 2) this._gutTeardown(false);
+  }
+
+  _gutBuild() {
+    const ctx = this.ctx, G = { nodes: [], srcs: [] };
+    const g = (v) => { const n = this._g(v); G.nodes.push(n); return n; };
+    const f = (t, fr, q) => { const n = this._f(t, fr, q); G.nodes.push(n); return n; };
+    G.out = g(0); G.out.gain.setTargetAtTime(1, ctx.currentTime, 0.1);
+    const pan = ctx.createStereoPanner(); pan.pan.value = -0.12; G.nodes.push(pan);
+    G.out.connect(pan); pan.connect(this.sfxBus);
+    const vs = g(0.05); G.out.connect(vs); vs.connect(this.verbSfx);
+    // puffs: brown noise through a low band (flame "whoomp")
+    const br = ctx.createBufferSource(); br.buffer = this.brown; br.loop = true;
+    G.bp = f('bandpass', 380, 0.8); G.puff = g(0);
+    br.connect(G.bp); G.bp.connect(G.puff); G.puff.connect(G.out);
+    // flutter: soft pink band, amplitude fluttered with smooth setTarget steps
+    const pk = ctx.createBufferSource(); pk.buffer = this.pink; pk.loop = true;
+    const lp = f('lowpass', 1100, 0.6), hp = f('highpass', 180, 0.6); G.flut = g(0);
+    pk.connect(hp); hp.connect(lp); lp.connect(G.flut); G.flut.connect(G.out);
+    G.srcs.push(br, pk); G.nodes.push(br, pk);
+    for (const s of G.srcs) s.start(ctx.currentTime, Math.random() * 3);
+    this._gut = G;
+  }
+
+  _gutTeardown(immediate) {
+    const G = this._gut; if (!G) return;
+    this._gut = null;
+    if (!this.ctx) return;
+    const t = this._now();
+    this._holdRamp(G.out.gain, t, 0, 0.1);
+    for (const s of G.srcs) { try { s.stop(immediate ? undefined : t + 0.15); } catch (e) { /* */ } }
+    const nodes = G.nodes;
+    G.srcs[0].onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (e) { /* */ } } };
+  }
+
+  _schedGutter(now, ahead) {
+    const G = this._gut; if (!G) return;
+    if (this._gutNext < now + this._lead) this._gutNext = now + this._lead;
+    while (this._gutNext < ahead) {
+      const t = this._gutNext, k = this._gutS;
+      if (k > 0.02) {
+        // a puff: smooth rise and fall (setTarget only: overlapping puffs never jump)
+        const att = rand(0.015, 0.04), dec = rand(0.07, 0.2), peak = rand(0.45, 1) * 0.5 * k;
+        G.puff.gain.setTargetAtTime(peak, t, att / 2.5);
+        G.puff.gain.setTargetAtTime(0, t + att, dec / 3);
+        G.bp.frequency.setTargetAtTime(rand(260, 560), t, 0.03);
+        // sometimes a short flutter of the flame
+        if (Math.random() < 0.35 + 0.4 * k) {
+          const n = 3 + Math.floor(Math.random() * 4), per = 1 / rand(9, 14);
+          for (let i = 0; i < n; i++) G.flut.gain.setTargetAtTime((i % 2 ? 0.25 : 1) * 0.12 * k * rand(0.6, 1), t + i * per * 0.5, 0.012);
+          G.flut.gain.setTargetAtTime(0, t + n * per * 0.5, 0.04);
+        }
+      } else { G.puff.gain.setTargetAtTime(0, t, 0.05); G.flut.gain.setTargetAtTime(0, t, 0.05); }
+      this._gutNext = t + rand(0.09, 0.45) / (0.35 + k);
+    }
+  }
+
+  // ------------------------------------------------------------------ breath hold
+  /** Hiding with the creature close: on = quick breath catch, then the breathing layer stays silent; off = shaky exhale. */
+  breathHold(on) {
+    on = !!on;
+    if (!this._ok() || on === this._breathHeld) { if (this._built) this._breathHeld = on; return; }
+    this._breathHeld = on;
+    if (on) {
+      for (const bv of Array.from(this._breathVoices)) this._kill(bv, 0.08);
+      const v = this._voice(4, 0.5, { system: true, verb: 0.03 });
+      if (!v) return;
+      const t = v.t0;
+      this._burst(v, t, { type: 'bandpass', f: 1500, f2: 2500, Q: 1.2, a: 0.04, hold: 0.04, rel: 0.09, amp: 0.2 });
+      this._burst(v, t + 0.01, { type: 'bandpass', f: 2900, Q: 3, a: 0.03, rel: 0.08, amp: 0.06 });
+      this._thump(v, t + 0.12, 110, 80, 0.06, 0.04); // glottis closing, soft
+    } else {
+      const v = this._voice(4, 1.8, { system: true, verb: 0.05 });
+      if (!v) return;
+      const t = v.t0, D = rand(1.1, 1.4);
+      const shake = this._n(v, this._g(0)); shake.connect(v.out);
+      shake.gain.setValueAtTime(0.7, t);
+      for (let tt = t + 0.05; tt < t + D; tt += rand(0.06, 0.11)) shake.gain.setTargetAtTime(rand(0.45, 1), tt, 0.018);
+      this._burst(v, t, { type: 'bandpass', f: 1000, f2: 620, Q: 1.1, a: 0.12, hold: D * 0.35, rel: D * 0.5, amp: 0.26, dest: shake });
+      this._burst(v, t, { type: 'bandpass', f: 1900, Q: 3, a: 0.15, hold: D * 0.2, rel: D * 0.5, amp: 0.08, dest: shake });
+      this._brNext = t + D + 0.6; // normal breathing resumes after the release
     }
   }
 

@@ -22,6 +22,7 @@ export class Input {
       if (e.repeat) return;
       this.keys.add(e.code);
       if (e.code === 'KeyF') this.lanternPressed = true;
+      if (e.code === 'KeyG') this.ofudaPressed = true;
       if (e.code === 'KeyC' || e.code === 'ControlLeft') this.crouchPressed = true;
       if (e.code === 'Escape' || e.code === 'KeyP') this.pausePressed = true;
     });
@@ -85,6 +86,8 @@ export class Input {
     if (name === 'crouch' && down) this.crouchPressed = true;
     if (name === 'lantern' && down) this.lanternPressed = true;
     if (name === 'pause' && down) this.pausePressed = true;
+    if (name === 'sight') this.btnSight = down;
+    if (name === 'ofuda' && down) this.ofudaPressed = true;
   }
 
   poll() {
@@ -114,11 +117,12 @@ export class Input {
       move: { ...this.move }, lookDx: this.look.dx * this.sensitivity * 0.0022, lookDy: this.look.dy * this.sensitivity * 0.0022 * (this.invertY ? -1 : 1),
       sprint: this.sprint, interact: this.interact,
       lantern: this.lanternPressed, crouch: this.crouchPressed, pause: this.pausePressed,
+      sight: k.has('KeyR') || !!this.btnSight, ofuda: !!this.ofudaPressed,
     };
     this.look.dx = this.look.dy = 0;
-    this.lanternPressed = this.crouchPressed = this.pausePressed = false;
+    this.lanternPressed = this.crouchPressed = this.pausePressed = this.ofudaPressed = false;
     return out;
   }
 
-  reset() { this.keys.clear(); this.btnSprint = this.btnInteract = false; this.stick.id = null; this.lookTouch.id = null; this.ui.hideStick(); }
+  reset() { this.keys.clear(); this.btnSprint = this.btnInteract = this.btnSight = false; this.ofudaPressed = false; this.stick.id = null; this.lookTouch.id = null; this.ui.hideStick(); }
 }

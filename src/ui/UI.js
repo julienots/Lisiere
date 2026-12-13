@@ -57,6 +57,8 @@ export class UI {
     hold($('btn-lantern'), 'lantern');
     hold($('btn-crouch'), 'crouch');
     hold($('btn-pause'), 'pause');
+    hold($('btn-sight'), 'sight');
+    hold($('btn-ofuda'), 'ofuda');
   }
 
   show(name) {
@@ -87,6 +89,25 @@ export class UI {
     this.toastEl.textContent = text;
     this.toastEl.classList.add('show');
     this.toastT = dur;
+  }
+
+  setPowers(pw) {
+    const k = Math.round(pw.sight * 100);
+    if (k !== this._pwS || pw.sightOn !== this._pwOn) {
+      this._pwS = k; this._pwOn = pw.sightOn;
+      $('btn-sight').style.setProperty('--g', (k * 3.6) + 'deg');
+      $('btn-sight').classList.toggle('on', pw.sightOn);
+      $('btn-sight').classList.toggle('empty', pw.sight < 0.12 && !pw.sightOn);
+      $('pw-sight-bar').style.transform = `scaleX(${pw.sight})`;
+      $('pw-sight').classList.toggle('on', pw.sightOn);
+    }
+    if (pw.charges !== this._pwC) {
+      this._pwC = pw.charges;
+      $('ofuda-count').textContent = String(pw.charges);
+      $('pw-ofuda-n').textContent = '×' + pw.charges;
+      $('btn-ofuda').classList.toggle('empty', pw.charges === 0);
+      $('pw-ofuda').classList.toggle('empty', pw.charges === 0);
+    }
   }
 
   setLanterns(litArr) { litArr.forEach((l, i) => this.lanternSpans[i].classList.toggle('lit', l)); }

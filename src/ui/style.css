@@ -106,3 +106,21 @@ body:not(.touch) #btn-pause { display: none; }
 #stick-knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, rgba(255,255,255,0.35), rgba(255,255,255,0.08)); }
 #rotate { display: none; background: #000; z-index: 50; font-size: 24px; font-style: italic; }
 @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+
+/* powers: 霊視 (hold) and 札 (tap) */
+#btn-sight { right: calc(4vw + var(--safe-r)); bottom: calc(max(30vh, 10vh + 86px) + 88px + var(--safe-b)); font-family: 'Mincho', serif; font-size: 26px;
+  background: radial-gradient(circle at 40% 35%, rgba(255,255,255,0.08), rgba(0,0,0,0.25)) padding-box, conic-gradient(rgba(150,190,255,0.85) var(--g, 360deg), rgba(255,255,255,0.08) 0) border-box; border: 2px solid transparent; }
+#btn-sight.on { box-shadow: 0 0 22px rgba(120,170,255,0.55); color: #cfe0ff; }
+#btn-ofuda { right: calc(15vw + var(--safe-r)); bottom: calc(max(30vh, 6vh + 92px) + 106px + var(--safe-b)); font-family: 'Mincho', serif; font-size: 26px; }
+#btn-ofuda b { position: absolute; right: -2px; top: -2px; min-width: 22px; height: 22px; border-radius: 11px; background: var(--vermilion); color: #f6ead8; font: 600 13px/22px 'Cormorant', serif; }
+.tbtn.power.empty { opacity: 0.35; }
+#powers { position: absolute; left: calc(3vw + var(--safe-l)); bottom: calc(4vh + var(--safe-b)); display: flex; gap: 22px; align-items: center; color: rgba(233,224,207,0.7); font-family: 'Cormorant', serif; }
+#powers > div { display: flex; align-items: center; gap: 8px; transition: opacity 0.3s; }
+#powers span { font-family: 'Mincho', serif; font-size: 24px; }
+#powers i { display: block; width: 70px; height: 3px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden; }
+#powers u { display: block; height: 100%; background: rgba(150,190,255,0.85); transform-origin: left; text-decoration: none; }
+#powers em { font-style: normal; font-size: 12px; opacity: 0.5; border: 1px solid rgba(233,224,207,0.3); border-radius: 3px; padding: 0 5px; }
+#powers b { font-weight: 400; font-size: 17px; }
+#pw-sight.on span { color: #cfe0ff; text-shadow: 0 0 12px rgba(120,170,255,0.8); }
+#powers .empty { opacity: 0.35; }
+body.touch #powers { display: none; }
