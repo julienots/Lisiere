@@ -1,0 +1,54 @@
+# Lisière
+
+Survival horror mobile à la première personne. Une nuit, la lisière d'une forêt de cèdres, un village abandonné. Aki doit rallumer quatre tōrō avant l'aube. Chaque flamme recoud un fil sur la poitrine de l'Errant, et le rend plus dangereux.
+
+## Installer sur Android
+
+1. Copier `release/Lisiere.apk` sur le téléphone.
+2. L'ouvrir et autoriser l'installation depuis cette source si Android le demande.
+3. Jouer en paysage, au casque de préférence.
+
+Android 6.0 minimum (API 23), WebGL 2 requis.
+
+## Contrôles
+
+| Tactile | Clavier | Action |
+| --- | --- | --- |
+| Moitié gauche (joystick flottant) | ZQSD / WASD | Marcher |
+| Moitié droite (glisser) | Souris | Regarder |
+| Courir | Maj | Courir (endurance) |
+| Accroupie | C / Ctrl | S'accroupir, se cacher dans les herbes hautes |
+| 灯 | F | Lanterne allumée / éteinte |
+| Allumer (maintenir) | E (maintenir) | Rallumer un tōrō |
+| ❚❚ | Échap / P | Pause |
+
+Se cacher : accroupie dans les herbes hautes, lanterne éteinte.
+
+## Développement
+
+```bash
+npm install
+npm run dev          # serveur Vite local
+npm run build        # build web dans dist/
+npm run test:rig     # test numérique du rig procédural (glissement, étirement, cadence)
+```
+
+APK :
+
+```bash
+npm run build
+npx cap sync android
+cd android && ./gradlew assembleDebug    # ANDROID_HOME doit pointer vers le SDK
+cp app/build/outputs/apk/debug/app-debug.apk ../release/Lisiere.apk
+```
+
+## Organisation
+
+- `src/core` rendu (post-process, brume au sol), entrées, audio synthétisé
+- `src/world` terrain, végétation, props, ciel, navigation
+- `src/creature` modèle, rig procédural et IA de l'Errant
+- `src/player` contrôleur à la première personne et lanterne
+- `src/game` boucle de jeu, cinématiques, fin
+- `tools` optimisation du GLB, tests
+- `docs/CAHIER_DES_CHARGES.md` spécification complète
+- `rig/` outils Blender (rig adaptatif au terrain, audit) avec leur rapport d'audit
