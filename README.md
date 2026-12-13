@@ -20,9 +20,14 @@ Android 6.0 minimum (API 23), WebGL 2 requis.
 | Accroupie | C / Ctrl | S'accroupir, se cacher dans les herbes hautes |
 | 灯 | F | Lanterne allumée / éteinte |
 | Allumer (maintenir) | E (maintenir) | Rallumer un tōrō |
+| 霊 (maintenir) | R (maintenir) | Vision spirituelle : l'Errant en rouge à travers la brume (jauge, il sent ton regard) |
+| 札 | G | Lancer un ofuda : scelle l'Errant quelques secondes s'il est devant toi à moins de 10 m |
+| Retenir (maintenir) | E (maintenir) | Caché dans les herbes, retenir son souffle quand il passe tout près |
 | ❚❚ | Échap / P | Pause |
 
 Se cacher : accroupie dans les herbes hautes, lanterne éteinte.
+
+Ofuda : un au départ, un par tōrō rallumé, un sur chacun des deux jizō isolés (3 au maximum).
 
 ## Développement
 

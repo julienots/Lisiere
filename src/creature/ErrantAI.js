@@ -360,6 +360,7 @@ export class ErrantAI {
   // a scare without danger: whisper behind the player, a silhouette far away
   director(dt, player, game) {
     // apparitions: a glimpse at the fog's edge every minute or so while it roams far away
+    if ((this.hunt || game.finalChase) && (this.state === 'apparition' || this.state === 'vanish')) this._relocate(player);
     this.appT = (this.appT ?? 45) - dt;
     if (this.appT <= 0 && this.state === 'wander' && !this.hunt && !game.finalChase && this.distance > 30 && !player.hidden) {
       this.appT = this.tryApparition(player, game) ? 55 + Math.random() * 50 : 6;

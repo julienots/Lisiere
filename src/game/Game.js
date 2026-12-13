@@ -112,7 +112,7 @@ export class Game {
     this.ai.aggression = 0; this.ai.hunt = false; this.ai.leashT = 40;
     this.ai.calmT = 45; this.ai.fakeT = 20; this.ai.appT = 50; this.ai.screamCooldown = 0;
     this.model.uniforms.uStitch.value = [0, 0, 0, 0];
-    this.finalChase = false;
+    this.finalChase = false; this._huntT = 0;
     this.powers.reset();
     this.spawnPlayer();
     this.ui.toast('Trouve les quatre tōrō. Suis les ofuda.', 6);
@@ -332,6 +332,18 @@ export class Game {
       for (const t of this.world.toros) if (!t.lit) t.progress = Math.max(0, t.progress - dt);
     }
 
+    // the final hunt starts a breath after the fourth flame
+    if (this._huntT > 0) {
+      this._huntT -= dt;
+      if (this._huntT <= 0) {
+        ai.spawnAway(p.pos, 32);
+        ai.awareness = 1; ai.lastKnown.copy(p.pos);
+        ai.screamCooldown = 0;
+        ai.hunt = true;
+        ai.spotted(this);
+      }
+    }
+
     // AI
     ai.update(dt, p, this);
     ai.director(dt, p, this);
@@ -392,14 +404,7 @@ export class Game {
       this.ui.toast('Les quatre brûlent. Cours au torii du sanctuaire.', 7);
       this.finalChase = true;
       this.world.shrineLight.intensity = 14;
-      setTimeout(() => {
-        if (this.state !== 'play') return;
-        this.ai.spawnAway(this.player.pos, 32);
-        this.ai.awareness = 1; this.ai.lastKnown.copy(this.player.pos);
-        this.ai.screamCooldown = 0;
-        this.ai.hunt = true;
-        this.ai.spotted(this);
-      }, 2500);
+      this._huntT = 2.5;    // game time, so a pause cannot swallow it
     }
   }
 
