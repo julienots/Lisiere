@@ -41,6 +41,7 @@ async function boot() {
     audio.setVolumes({ master: 1, music: s.music, sfx: s.sfx });
     const q = s.quality === 'auto' ? ui.autoQuality : s.quality;
     if (q !== renderer.quality.name) renderer.setQuality({ ...QUALITY[q], halfFloat: renderer.quality.halfFloat });
+    if (game.world) game.world.vegetation.setDetail(q === 'low');
   };
   ui.on('settings-changed', applySettings);
   ui.on('click', () => { audio.unlock(); audio.uiClick(); });
@@ -70,7 +71,8 @@ async function boot() {
   const frame = (now) => {
     let dt = (now - last) / 1000; last = now;
     if (window.__hold) { requestAnimationFrame(frame); return; }
-    if (dt > 0.1) dt = 0.1;
+    // the first rAF timestamp can predate `last` (negative dt), and a stalled tab returns huge ones: clamp both
+    if (!(dt > 0)) dt = 0.0001; else if (dt > 0.1) dt = 0.1;
     game.update(dt);
     renderer.render(game.scene, game.camera, dt);
     renderer.adapt(dt);

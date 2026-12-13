@@ -22,13 +22,16 @@ await doc.transform(dedup(), weld());
 // per-part budgets: ratio of triangles to keep, error = max allowed deviation relative to mesh size
 function budget(name) {
   const n = name.toLowerCase();
-  if (/griffe|orteil|éperon|eperon|couture|revers|fils|soie|ongle|regard|bandeau/.test(n)) return null; // small or thin: keep
-  if (/^mesh$/.test(n)) return { ratio: 0.08, error: 0.0016 };          // Noh mask head (119k verts, smooth)
-  if (/main_/.test(n)) return { ratio: 0.07, error: 0.004 };            // hands: huge, detail invisible at gameplay distance
-  if (/chevelure|mèches|meches|épars|epars|franges/.test(n)) return { ratio: 0.25, error: 0.012 };
-  if (/crocs|gueule|gouffre/.test(n)) return { ratio: 0.45, error: 0.002 };
-  if (/ramure/.test(n)) return null;
-  return { ratio: globalRatio * 2.2, error: 0.004 };
+  // thin silhouette pieces that simplification would break: keep as is
+  if (/griffe|orteil|éperon|eperon|couture|revers|fils|soie|ramure/.test(n)) return null;
+  if (/^mesh$/.test(n)) return { ratio: 0.04, error: 0.003 };            // Noh mask (119k verts, smooth): normals carry it
+  if (/regard/.test(n)) return { ratio: 0.12, error: 0.01 };             // glowing eyes: tiny emissive blobs
+  if (/bandeau|ongle/.test(n)) return { ratio: 0.35, error: 0.006 };
+  if (/main_/.test(n)) return { ratio: 0.035, error: 0.006 };            // hands
+  if (/chevelure|mèches|meches|épars|epars|franges/.test(n)) return { ratio: 0.13, error: 0.02 };
+  if (/crocs|gouffre/.test(n)) return { ratio: 0.45, error: 0.002 };     // teeth: seen in the jumpscare, keep
+  if (/gueule/.test(n)) return { ratio: 0.25, error: 0.004 };
+  return { ratio: globalRatio * 1.2, error: 0.006 };
 }
 
 for (const mesh of doc.getRoot().listMeshes()) {

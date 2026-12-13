@@ -36,6 +36,7 @@ export class World {
 
     this.vegetation = new Vegetation(this.terrain, this.colliders);
     scene.add(this.vegetation.group);
+    this.vegetation.setDetail(quality.low);
 
     this.toros = [];
     this._placeProps();
@@ -82,8 +83,8 @@ export class World {
       const flameAnchor = b.anchors.flame;
       const flame = new Flame(0.55);
       flameAnchor.add(flame.mesh);
-      const light = new THREE.PointLight(0xff8a3a, 0, 22, 1.6);
-      flameAnchor.add(light);
+      // virtual light: the real PointLights are a small shared pool (see _updateFireLights)
+      const light = { intensity: 0, color: new THREE.Color(0xff8a3a), distance: 22, decay: 1.6 };
       const wp = new THREE.Vector3(); flameAnchor.getWorldPosition(wp);
       // ofuda post as a hint on the path toward each tōrō
       const post = Props.buildOfudaPost();
@@ -96,9 +97,12 @@ export class World {
     this.torii2 = this._place(Props.buildTorii(0.72), 0, -86, 0);
     this.shrine = this._place(Props.buildShrine(), SHRINE.x, SHRINE.z, SHRINE.yaw, { fitGround: true });
     // shrine lights (dead until the end)
-    this.shrineLight = new THREE.PointLight(0xffb070, 0, 26, 1.5);
-    this.shrineLight.position.set(SHRINE.x, this.terrain.heightAt(SHRINE.x, SHRINE.z + 6) + 3, SHRINE.z + 6);
-    this.scene.add(this.shrineLight);
+    this.shrineLight = { intensity: 0, color: new THREE.Color(0xffb070), distance: 26, decay: 1.5,
+      position: new THREE.Vector3(SHRINE.x, this.terrain.heightAt(SHRINE.x, SHRINE.z + 6) + 3, SHRINE.z + 6) };
+    // a fixed pool of real point lights, handed to the closest fires every frame. The light count never
+    // changes (no shader recompiles) and every lit fragment pays for 2 fire lights instead of 5.
+    this.fireLights = [0, 1].map(() => { const l = new THREE.PointLight(0xff8a3a, 0, 22, 1.6); this.scene.add(l); return l; });
+    this._fireSources = [...this.toros.map(t => ({ L: t.light, pos: t.pos })), { L: this.shrineLight, pos: this.shrineLight.position }];
     // stone steps leading to the shrine
     const steps = Props.buildStoneSteps(9);
     this._place(steps, 0, -79, 0, { collide: false });
@@ -116,7 +120,8 @@ export class World {
   update(dt, camPos, playerPos, lanternPos, lanternOn, fear) {
     this.time += dt;
     this.sky.update(dt, camPos);
-    this.vegetation.update(dt, camPos, playerPos);
+    // exp2 fog reaches 99.7 % opacity at 2.41 / density: nothing past that can be seen
+    this.vegetation.update(dt, camPos, playerPos, 2.41 / this.scene.fog.density + 6);
     updateFire(dt);
     const pr = window.devicePixelRatio || 1;
     this.fireflies.update(dt, pr, fear);
@@ -131,6 +136,18 @@ export class World {
       t.light.intensity = lvl * f * 9;
       if (t.glow && t.glow.material) t.glow.material.emissiveIntensity = lvl * f * 2.6;
       if (t.lit && Math.random() < dt * 3) this.embers.emit(t.pos.x, t.pos.y + 0.15, t.pos.z, 1, 0.15, 0.5);
+    }
+    this._updateFireLights(camPos);
+  }
+
+  _updateFireLights(camPos) {
+    const src = this._fireSources;
+    for (const s of src) s.d = s.L.intensity > 0.01 ? s.pos.distanceToSquared(camPos) : Infinity;
+    src.sort((a, b) => a.d - b.d);
+    for (let i = 0; i < this.fireLights.length; i++) {
+      const l = this.fireLights[i], s = src[i];
+      if (!s || s.d === Infinity) { l.intensity = 0; continue; }
+      l.position.copy(s.pos); l.intensity = s.L.intensity; l.color.copy(s.L.color); l.distance = s.L.distance; l.decay = s.L.decay;
     }
   }
 }

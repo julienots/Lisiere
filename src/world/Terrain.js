@@ -191,7 +191,7 @@ vec4 gSplat; float gH;
   c = mix(c, earth, gSplat.r);
   // pebbles on paths
   float peb = gSplat.r * smoothstep(0.85, 0.91, vn(p*6.0));
-  c = mix(c, vec3(0.20,0.195,0.18) * (0.8 + 0.4*n3), peb*0.55);
+  c = mix(c, vec3(0.27,0.26,0.24) * (0.85 + 0.3*n3), peb*0.45);
   diffuseColor.rgb = c;
   gH = n2*0.6 + n3*0.25 + gSplat.a*fb(p*1.3)*1.5 - gSplat.r*0.3 + peb*0.9;
 }`)

@@ -3,26 +3,33 @@ import { PLAY_RADIUS } from './Layout.js';
 
 const CELL = 1.0;
 
+// binary min-heap over typed arrays, reused between searches (no garbage while the creature chases)
 class Heap {
-  constructor() { this.a = []; this.f = []; }
+  constructor(cap) { this.a = new Int32Array(cap); this.f = new Float32Array(cap); this.size = 0; }
+  clear() { this.size = 0; }
   push(i, f) {
-    const a = this.a, F = this.f; a.push(i); F.push(f);
-    let n = a.length - 1;
-    while (n > 0) { const p = (n - 1) >> 1; if (F[p] <= F[n]) break; [a[p], a[n]] = [a[n], a[p]]; [F[p], F[n]] = [F[n], F[p]]; n = p; }
+    if (this.size >= this.a.length) { const a = new Int32Array(this.a.length * 2), F = new Float32Array(this.a.length * 2); a.set(this.a); F.set(this.f); this.a = a; this.f = F; }
+    const a = this.a, F = this.f; let n = this.size++;
+    while (n > 0) { const p = (n - 1) >> 1; if (F[p] <= f) break; a[n] = a[p]; F[n] = F[p]; n = p; }
+    a[n] = i; F[n] = f;
   }
   pop() {
     const a = this.a, F = this.f; const top = a[0];
-    const li = a.pop(), lf = F.pop();
-    if (a.length) {
-      a[0] = li; F[0] = lf; let n = 0;
-      for (;;) { const l = n * 2 + 1, r = l + 1; let m = n;
-        if (l < a.length && F[l] < F[m]) m = l; if (r < a.length && F[r] < F[m]) m = r;
-        if (m === n) break; [a[m], a[n]] = [a[n], a[m]]; [F[m], F[n]] = [F[n], F[m]]; n = m; }
+    const li = a[--this.size], lf = F[this.size];
+    let n = 0; const N = this.size;
+    for (;;) {
+      const l = n * 2 + 1, r = l + 1; let m = -1, mf = lf;
+      if (l < N && F[l] < mf) { m = l; mf = F[l]; }
+      if (r < N && F[r] < mf) { m = r; mf = F[r]; }
+      if (m < 0) break;
+      a[n] = a[m]; F[n] = F[m]; n = m;
     }
+    a[n] = li; F[n] = lf;
     return top;
   }
-  get size() { return this.a.length; }
 }
+
+const DI = [1, -1, 0, 0, 1, 1, -1, -1], DJ = [0, 0, 1, -1, 1, -1, 1, -1], DC = [1, 1, 1, 1, 1.4142, 1.4142, 1.4142, 1.4142];
 
 export class NavGrid {
   constructor(terrain, colliders, clearance = 0.55) {
@@ -43,6 +50,7 @@ export class NavGrid {
     this.stamp = new Uint32Array(n * n);
     this.closed = new Uint32Array(n * n);
     this.gen = 1;
+    this.heap = new Heap(4096);
   }
   cell(x, z) {
     const i = Math.floor((x + this.half) / CELL), j = Math.floor((z + this.half) / CELL);
@@ -79,34 +87,35 @@ export class NavGrid {
   findPath(ax, az, bx, bz, maxNodes = 12000) {
     const start = this.nearestWalkable(ax, az), goal = this.nearestWalkable(bx, bz);
     if (start < 0 || goal < 0) return null;
+    // open ground: no search needed
+    if (this.walk[this.cell(ax, az)] && this.walk[this.cell(bx, bz)] && this.lineWalkable(ax, az, bx, bz)) return { points: [[ax, az], [bx, bz]], complete: true };
     const n = this.n, gen = ++this.gen;
-    const [gx, gz] = this.center(goal);
-    const heap = new Heap();
-    this.g[start] = 0; this.stamp[start] = gen; this.parent[start] = -1;
+    const gi = goal % n, gj = (goal / n) | 0;
+    const heap = this.heap; heap.clear();
+    const G = this.g, ST = this.stamp, PA = this.parent, CL = this.closed, W = this.walk;
+    G[start] = 0; ST[start] = gen; PA[start] = -1;
     heap.push(start, 0);
     let found = false, expanded = 0, best = start, bestH = Infinity;
-    const D = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.4142], [1, -1, 1.4142], [-1, 1, 1.4142], [-1, -1, 1.4142]];
     while (heap.size) {
       const c = heap.pop();
-      if (this.closed[c] === gen) continue;
-      this.closed[c] = gen;
+      if (CL[c] === gen) continue;
+      CL[c] = gen;
       if (c === goal) { found = true; break; }
       if (++expanded > maxNodes) break;
       const ci = c % n, cj = (c / n) | 0;
-      const [cx, cz] = this.center(c);
-      const hh = Math.hypot(gx - cx, gz - cz);
+      const hh = Math.hypot(gi - ci, gj - cj) * CELL;
       if (hh < bestH) { bestH = hh; best = c; }
-      for (const [di, dj, cost] of D) {
-        const i = ci + di, j = cj + dj;
+      const gc = G[c];
+      for (let k = 0; k < 8; k++) {
+        const di = DI[k], dj = DJ[k], i = ci + di, j = cj + dj;
         if (i < 0 || j < 0 || i >= n || j >= n) continue;
         const nc = j * n + i;
-        if (!this.walk[nc]) continue;
-        if (di && dj && (!this.walk[cj * n + i] || !this.walk[j * n + ci])) continue; // no corner cutting
-        const ng = this.g[c] + cost;
-        if (this.stamp[nc] === gen && ng >= this.g[nc]) continue;
-        this.stamp[nc] = gen; this.g[nc] = ng; this.parent[nc] = c;
-        const [nx, nz] = this.center(nc);
-        heap.push(nc, ng + Math.hypot(gx - nx, gz - nz) * 1.05);
+        if (!W[nc]) continue;
+        if (di && dj && (!W[cj * n + i] || !W[j * n + ci])) continue; // no corner cutting
+        const ng = gc + DC[k] * CELL;
+        if (ST[nc] === gen && ng >= G[nc]) continue;
+        ST[nc] = gen; G[nc] = ng; PA[nc] = c;
+        heap.push(nc, ng + Math.hypot(gi - i, gj - j) * CELL * 1.1);
       }
     }
     const end = found ? goal : best;

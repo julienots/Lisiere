@@ -124,7 +124,9 @@ void main(){ gl_FragColor = vec4(pow(aces(texture2D(tSrc, vUv).rgb), vec3(1.0/2.
     const type = this.quality.halfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
     const scene = new THREE.WebGLRenderTarget(W, H, { type, samples: this.quality.msaa, depthBuffer: true });
     const levels = [];
-    let bw = W >> 1, bh = H >> 1;
+    // bloom starts at half resolution on high quality, quarter elsewhere (it is blurred anyway)
+    const sh = this.quality.name === 'high' ? 1 : 2;
+    let bw = W >> sh, bh = H >> sh;
     for (let i = 0; i < 4; i++) {
       levels.push(new THREE.WebGLRenderTarget(Math.max(1, bw), Math.max(1, bh), { type, depthBuffer: false }));
       bw >>= 1; bh >>= 1;
@@ -182,17 +184,30 @@ void main(){ gl_FragColor = vec4(pow(aces(texture2D(tSrc, vUv).rgb), vec3(1.0/2.
     this._pass(this.compMat, null);
   }
 
-  // dynamic resolution: keep frame time near the budget
+  // dynamic resolution: keep frame time near the budget. Each change reallocates the render targets
+  // (a visible hitch), so it only moves after sustained evidence, waits between moves, and freezes
+  // once it starts to oscillate.
   adapt(dt) {
-    if (!this.quality.dynamic) return;
+    if (!this.quality.dynamic || this._dynLocked) return;
+    if (dt > 0.25) return;                       // ignore resume / tab-switch spikes
     this.frameTimes.push(dt);
-    if (this.frameTimes.length < 45) return;
-    const avg = this.frameTimes.reduce((a, b) => a + b, 0) / this.frameTimes.length;
+    this._dynCool = (this._dynCool || 0) - dt;
+    if (this.frameTimes.length < 60) return;
+    const sorted = this.frameTimes.slice().sort((a, b) => a - b);
+    const med = sorted[sorted.length >> 1];       // median: one GC pause must not drop the resolution
     this.frameTimes.length = 0;
     const budget = 1 / this.quality.targetFps;
-    let s = this.scale;
-    if (avg > budget * 1.15) s = Math.max(0.55, s - 0.08);
-    else if (avg < budget * 0.8) s = Math.min(1, s + 0.05);
-    if (Math.abs(s - this.scale) > 0.01) { this.scale = s; this.resize(); }
+    this._over = med > budget * 1.12 ? (this._over || 0) + 1 : 0;
+    this._under = med < budget * 0.72 ? (this._under || 0) + 1 : 0;
+    if (this._dynCool > 0) return;
+    let s = this.scale, dir = 0;
+    if (this._over >= 2) { s = Math.max(0.5, s - 0.12); dir = -1; }
+    else if (this._under >= 4) { s = Math.min(1, s + 0.06); dir = 1; }
+    if (!dir || Math.abs(s - this.scale) < 0.01) return;
+    if (this._lastDir && dir !== this._lastDir) this._flips = (this._flips || 0) + 1;
+    this._lastDir = dir;
+    if (this._flips >= 3 && dir > 0) { this._dynLocked = true; return; }   // settled: stop hunting
+    this.scale = s; this._over = this._under = 0; this._dynCool = 4;
+    this.resize();
   }
 }

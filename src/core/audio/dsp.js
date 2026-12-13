@@ -14,15 +14,22 @@ export function makeWhite(ctx, seconds = 2) {
   return b;
 }
 
-// Crossfade the tail into the head so a looped buffer has no seam.
+// Crossfade (equal power, uncorrelated noise) the tail into the head so a looped buffer has no seam,
+// then remove the DC offset (a lowpassed brown loop with DC = constant offset / thump at start-stop).
 function makeLoopable(src, n, fade) {
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) out[i] = src[i];
   for (let i = 0; i < fade; i++) {
-    const g = i / fade;
-    out[i] = src[i] * g + src[n + i] * (1 - g);
+    const g = (i + 0.5) / fade;
+    out[i] = src[i] * Math.sin(g * Math.PI / 2) + src[n + i] * Math.cos(g * Math.PI / 2);
   }
+  removeDC(out);
   return out;
+}
+function removeDC(d) {
+  let m = 0; for (let i = 0; i < d.length; i++) m += d[i];
+  m /= d.length || 1;
+  for (let i = 0; i < d.length; i++) d[i] -= m;
 }
 
 /** Pink noise (Paul Kellet's refined filter), mono, seamless loop. */
@@ -114,20 +121,22 @@ export function makeFireLoop(ctx, seconds = 4) {
   }
   const d = makeLoopable(tmp, n, fade);
   // crackles placed circularly so the loop stays seamless
-  const count = Math.floor(seconds * 15);
+  // (soft ~0.4-1.5 ms attacks: a pop that starts at full amplitude reads as a digital click on phone speakers)
+  const count = Math.floor(seconds * 11);
   for (let k = 0; k < count; k++) {
     const start = Math.floor(Math.random() * n);
-    const big = Math.random() < 0.08;
-    const amp = (big ? rand(0.5, 0.9) : Math.pow(Math.random(), 2.2) * 0.45);
-    const len = Math.floor((big ? rand(0.01, 0.025) : rand(0.001, 0.006)) * sr);
-    const f = big ? rand(500, 1400) : rand(1800, 6000);
-    const dec = len / 4;
+    const big = Math.random() < 0.06;
+    const amp = (big ? rand(0.35, 0.6) : Math.pow(Math.random(), 2.2) * 0.35);
+    const len = Math.floor((big ? rand(0.012, 0.028) : rand(0.002, 0.007)) * sr);
+    const f = big ? rand(500, 1400) : rand(1800, 5000);
+    const dec = len / 4, att = Math.max(4, Math.floor((big ? 0.0015 : 0.0004) * sr));
     for (let j = 0; j < len; j++) {
-      const e = Math.exp(-j / dec);
+      const e = Math.exp(-j / dec) * (j < att ? 0.5 - 0.5 * Math.cos(Math.PI * j / att) : 1);
       const v = amp * e * ((Math.random() * 2 - 1) * 0.7 + 0.5 * Math.sin(TAU * f * j / sr));
       d[(start + j) % n] += v;
     }
   }
+  removeDC(d);
   // normalise
   let pk = 0;
   for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(d[i]));
@@ -210,15 +219,22 @@ export function clickTrain(ctx, dur, events) {
     const amp = e.amp ?? 1;
     const nl = Math.max(1, Math.floor((e.noise ?? 0.002) * sr));
     const nd = nl / 3;
-    for (let j = 0; j < nl * 2 && s0 + j < n; j++) d[s0 + j] += amp * Math.exp(-j / nd) * (Math.random() * 2 - 1);
+    // ~0.2 ms raised-cosine attack: still a crisp transient, but no single-sample step
+    const att = Math.max(3, Math.floor(0.0002 * sr));
+    const A = (j) => (j < att ? 0.5 - 0.5 * Math.cos(Math.PI * (j + 1) / (att + 1)) : 1);
+    for (let j = 0; j < nl * 2 && s0 + j < n; j++) d[s0 + j] += amp * A(j) * Math.exp(-j / nd) * (Math.random() * 2 - 1);
     if (e.rings) {
       for (const [f, ra, dec] of e.rings) {
         const len = Math.min(n - s0, Math.floor(dec * 5 * sr));
         const k = 1 / (dec * sr), w = TAU * f / sr, ph = Math.random() * TAU;
-        for (let j = 0; j < len; j++) d[s0 + j] += amp * ra * Math.exp(-j * k) * Math.sin(w * j + ph);
+        const att2 = Math.max(att, Math.floor(sr / f / 4));
+        for (let j = 0; j < len; j++) d[s0 + j] += amp * ra * (j < att2 ? (j + 1) / (att2 + 1) : 1) * Math.exp(-j * k) * Math.sin(w * j + ph);
       }
     }
   }
+  // fade the tail so a truncated ring never ends on a step
+  const fo = Math.min(n, Math.floor(0.004 * sr));
+  for (let i = 0; i < fo; i++) d[n - 1 - i] *= i / fo;
   const b = ctx.createBuffer(1, n, sr);
   b.copyToChannel(d, 0);
   return b;

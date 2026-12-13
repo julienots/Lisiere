@@ -57,7 +57,14 @@ export class Game {
     onProgress(0.92, 'Le brouillard monte…');
     // pre-compile shaders for everything visible later (avoids hitches on first sight)
     this.rig.place(V(2, this.world.terrain.heightAt(2, 70), 70), 0);
-    this.renderer.renderer.compile(this.scene, this.camera);
+    // compile() only walks visible objects: reveal everything (culled vegetation chunks, hidden props) for the pass
+    const hidden = [];
+    this.scene.traverse(o => { if (!o.visible) { hidden.push(o); o.visible = true; } });
+    if (this.renderer.renderer.compileAsync) await this.renderer.renderer.compileAsync(this.scene, this.camera);
+    else this.renderer.renderer.compile(this.scene, this.camera);
+    for (const o of hidden) o.visible = false;
+    // one throwaway frame through the post chain so its passes and render targets are ready too
+    this.renderer.render(this.scene, this.camera, 0);
     onProgress(1, '');
     this.enterTitle();
     window.__game = this; // debug and automated tests
@@ -196,6 +203,8 @@ export class Game {
 
   // ------------------------------------------------------------------ frame
   update(dt) {
+    if (!(dt > 0)) return;          // never integrate backwards or with NaN
+    dt = Math.min(dt, 0.1);
     this.time += dt;
     const inp = this.input.poll();
     const R = this.renderer.fx;

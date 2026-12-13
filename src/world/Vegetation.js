@@ -69,25 +69,32 @@ class Chunked {
     }
     return this;
   }
-  cull(cam) {
+  cull(cam, fogRange) {
+    const maxD = Math.min(this.maxDist, fogRange);
     for (const m of this.meshes) {
       const c = m.boundingSphere.center;
       const d = Math.hypot(c.x - cam.x, c.z - cam.z) - m.boundingSphere.radius;
-      m.visible = d < this.maxDist;
+      m.visible = d < maxD;
     }
   }
+  // thin out small clutter on weak GPUs: instances were placed in random order, so a prefix is an even subset
+  thin(k) { for (const m of this.meshes) m.count = Math.max(1, Math.round(m.instanceMatrix.count * k)); }
   get count() { let n = 0; for (const [, l] of this.buckets) n += l.length; return n; }
 }
 
 // ------------------------------------------------------------ geometries
 
 function cedarTrunkGeometry() {
-  const H = 1, seg = 9, rings = 10;
+  // few rings, packed toward the base where the root flare needs them (the upper trunk is a plain taper)
+  const H = 1, seg = 9, rings = 6;
   const g = new THREE.CylinderGeometry(0.62, 1, H, seg, rings, true);
   g.translate(0, H / 2, 0);
-  const p = g.attributes.position;
+  const p = g.attributes.position, uv = g.attributes.uv;
   for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
+    const y0 = p.getY(i), y = Math.pow(y0, 2.2);
+    const taper = (1 - y * 0.38) / (1 - y0 * 0.38);   // keep the straight taper after moving the ring
+    p.setX(i, p.getX(i) * taper); p.setZ(i, p.getZ(i) * taper); p.setY(i, y);
+    uv.setY(i, y);
     const a = Math.atan2(p.getZ(i), p.getX(i));
     // root flare: buttresses at the base
     const flare = 1 + Math.pow(1 - Math.min(y / 0.06, 1), 2.2) * (0.8 + 0.5 * Math.max(0, Math.sin(a * 4.0)));
@@ -99,12 +106,12 @@ function cedarTrunkGeometry() {
   // dead lower branch stubs (sugi forests keep their dry lower branches)
   const stubs = [];
   const r = mulberry32(77);
-  for (let k = 0; k < 7; k++) {
-    const s = new THREE.CylinderGeometry(0.006, 0.02, 0.09 + r() * 0.08, 4, 1);
+  for (let k = 0; k < 5; k++) {
+    const s = new THREE.CylinderGeometry(0.006, 0.02, 0.09 + r() * 0.08, 4, 1, true);
     s.translate(0, 0.06, 0);
     s.rotateZ(-Math.PI / 2 + 0.5 + r() * 0.5);
     s.rotateY(r() * Math.PI * 2);
-    s.translate(0, 0.18 + k * 0.05 + r() * 0.03, 0);
+    s.translate(0, 0.18 + k * 0.07 + r() * 0.03, 0);
     stubs.push(s);
   }
   // uv for stubs is meaningless but bark texture hides it
@@ -445,10 +452,15 @@ export class Vegetation {
     this.sets.push(logs);
   }
 
-  update(dt, camPos, playerPos) {
+  // fogRange: distance past which the fog has fully swallowed everything (set from the fog density each frame)
+  update(dt, camPos, playerPos, fogRange = 999) {
     windUniforms.uTime.value += dt;
     windUniforms.uPlayer.value.copy(playerPos);
-    for (const s of this.sets) s.cull(camPos);
+    for (const s of this.sets) s.cull(camPos, fogRange);
+  }
+
+  setDetail(low) {
+    for (const s of this.sets) if (/fern|susuki|rock|log/.test(s.name)) s.thin(low ? 0.55 : 1);
   }
 
   stats() { return this.sets.map(s => `${s.name}:${s.count}`).join(' '); }

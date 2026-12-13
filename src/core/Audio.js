@@ -6,6 +6,16 @@ import {
 } from './audio/dsp.js';
 
 const MAX_VOICES = 24;
+const MAX_VOICES_MOBILE = 16;
+const MAX_LANTERNS = 3; // nearest lit tōrō that get a live fire loop
+
+/** Touch / Android / iOS device (Capacitor WebView included). */
+function isMobile() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile|wv\)/i.test(ua)) return true;
+  try { return (navigator.maxTouchPoints || 0) > 0 && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
+}
 const STREAM_POS = new THREE.Vector3(-60, 0, 40);
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -17,7 +27,7 @@ const vecOk = (v) => !!v && Number.isFinite(v.x) && Number.isFinite(v.y) && Numb
 
 const DEFAULT_STATE = {
   threat: 0, heartbeat: 0, stamina: 1, wind: 0.4, inGrass: false, playerSpeed: 0,
-  litLanterns: [], dawn: 0, errantBreathing: 0, errantPos: null, errantVisible: false,
+  litLanterns: [], dawn: 0, errantBreathing: 0, errantPos: null, errantVisible: false, sight: 0, gutter: 0,
 };
 
 // Vowel formants (F1, F2) for whispers.
@@ -26,9 +36,16 @@ const VOWELS = [[300, 2300], [420, 2000], [720, 1240], [480, 820], [330, 720], [
 const IN_SCALE = [220, 233.08, 293.66, 329.63, 349.23, 440, 466.16];
 
 export class AudioEngine {
-  /** @param {{quality?: 'high'|'low'}} [opts] low = equal-power panning, 2.2 s reverb, fewer crickets */
+  /**
+   * @param {{quality?: 'high'|'low'}} [opts] low = equal-power panning everywhere, short reverb, fewer crickets.
+   * When omitted, touch/mobile devices get 'low' (HRTF panners are the main audio-thread CPU cost on phones).
+   */
   constructor(opts = {}) {
-    this._quality = opts && opts.quality === 'low' ? 'low' : 'high';
+    this._mobile = isMobile();
+    const q = opts && opts.quality;
+    this._quality = q === 'low' || q === 'high' ? q : (this._mobile ? 'low' : 'high');
+    this._maxVoices = this._mobile || this._quality === 'low' ? MAX_VOICES_MOBILE : MAX_VOICES;
+    this._lead = 0.03; // scheduling margin ahead of currentTime (s), refined from baseLatency at unlock
     this.ctx = null;
     this._built = false;
     this._offline = false;
@@ -60,14 +77,19 @@ export class AudioEngine {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return false;
-      try { this.ctx = new AC({ latencyHint: 'interactive' }); } catch (e) { this.ctx = new AC(); }
+      // 'interactive' gives ~10 ms buffers on Android WebView, which underrun (crackle) as soon as the
+      // main thread / GPU loads the CPU. Game audio is fine with ~60-100 ms. Device picks the sample rate.
+      const hint = this._mobile ? 'playback' : 'balanced';
+      try { this.ctx = new AC({ latencyHint: hint }); } catch (e) { try { this.ctx = new AC(); } catch (e2) { return false; } }
+      const bl = fin(this.ctx.baseLatency, this._mobile ? 0.05 : 0.02);
+      this._lead = clamp(bl + 0.03, this._mobile ? 0.06 : 0.03, 0.15);
       this._build({ ambience: true, music: true });
       this._ticker = setInterval(() => { if (this._ok()) this._schedule(); }, 100);
       if (typeof document !== 'undefined') {
         this._onVis = () => {
-          if (!this.ctx || this._disposed) return;
+          if (!this.ctx || this._disposed || this.ctx.state === 'closed') return;
           if (document.hidden) this.ctx.suspend().catch(() => {});
-          else this.ctx.resume().catch(() => {});
+          else this.ctx.resume().then(() => this._resync()).catch(() => {});
         };
         document.addEventListener('visibilitychange', this._onVis);
       }
@@ -93,6 +115,25 @@ export class AudioEngine {
 
   _ok() { return this._built && !this._disposed && (this._offline || this.ctx.state === 'running'); }
 
+  /** Earliest safe time for discrete automation / source starts (never in the render thread's past). */
+  _now() { return this.ctx.currentTime + this._lead; }
+
+  /** After a resume: drop any scheduler backlog so nothing tries to "catch up" in the past. */
+  _resync() {
+    if (!this._built) return;
+    const t = this._now();
+    for (const k of ['_hbNext', '_brNext', '_chaseNext', '_ebNext', '_streamNext', '_gutNext', '_sightNext']) if (this[k] && this[k] < t) this[k] = 0;
+    if (this.crickets) for (const c of this.crickets) if (c.next < t) { c.next = t + rand(0.2, 2); c.songEnd = c.next + rand(3, 10); c.resting = false; }
+  }
+
+  /** Engine bookkeeping for leak tests. */
+  debugStats() {
+    let vn = 0; for (const v of this._voices) vn += v.nodes.length;
+    let ln = 0; if (this._layers) for (const k in this._layers) if (this._layers[k].on) ln += this._layers[k].on.nodes.length;
+    return { pooled: this._voices.length, live: this._liveVoices, voiceNodes: vn, layerNodes: ln, lanterns: this._lanterns.size, lastMap: this._last.size,
+      sightBed: !!this._sightBed, gutter: !!this._gut, hrtf: this._hrtfCount, maxVoices: this._maxVoices };
+  }
+
   setVolumes(v = {}) {
     if (!v) return;
     if (v.master !== undefined) this._vol.master = c01(v.master, this._vol.master);
@@ -111,6 +152,7 @@ export class AudioEngine {
     this._paused = !!p;
     if (!this._built) return;
     this.duck.gain.setTargetAtTime(this._paused ? 0.02 : 1, this.ctx.currentTime, 0.1);
+    if (!this._paused) this._resync();
   }
 
   dispose() {
@@ -123,6 +165,7 @@ export class AudioEngine {
     this._persist = [];
     if (this._layers) for (const k in this._layers) { const L = this._layers[k].on; if (L) for (const o of L.srcs) { try { o.stop(); } catch (e) { /* */ } } }
     if (this._ignite) this.igniteProgress(-1);
+    this._sightTeardown(true); this._gutTeardown(true);
     for (const l of this._lanterns.values()) { try { l.src.stop(); } catch (e) { /* */ } }
     this._lanterns.clear();
     if (this.ctx && !this._offline && this.ctx.state !== 'closed') this.ctx.close().catch(() => {});
@@ -139,8 +182,9 @@ export class AudioEngine {
     const sr = opts.sampleRate || 44100;
     const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
     const ctx = new OAC(2, Math.ceil(seconds * sr), sr);
-    const eng = new AudioEngine({ quality: opts.quality });
+    const eng = new AudioEngine({ quality: opts.quality || 'high' });
     eng._offline = true;
+    eng._lead = 0.01;
     eng.ctx = ctx;
     eng._build({ ambience: !!opts.ambience, music: !!opts.music });
     if (opts.volumes) eng.setVolumes(opts.volumes);
@@ -171,22 +215,27 @@ export class AudioEngine {
   // ------------------------------------------------------------------ graph
   _build({ ambience = true, music = true } = {}) {
     const ctx = this.ctx;
+    this._liveVoices = 0; this._hrtfCount = 0; this._bufCache = new Map();
     this.white = makeWhite(ctx, 2);
     this.pink = makePink(ctx, 4);
     this.brown = makeBrown(ctx, 4);
     this.fireBuf = makeFireLoop(ctx, 4);
-    this.distSoft = makeDistCurve(2.5);
-    this.distHard = makeDistCurve(12);
+    this.distSoft = this._curve('d2.5', () => makeDistCurve(2.5));
+    this.distHard = this._curve('d12', () => makeDistCurve(12));
 
-    // master chain: masterVol -> glue comp -> limiter -> pre 0.5 -> soft clip -> dest
+    // master chain: masterVol -> DC/subsonic block -> headroom trim -> glue comp -> limiter -> pre 0.5 -> soft clip -> dest
+    // The summed buses reach +12 dB in a chase; the trim keeps the compressors in their gentle range (no pumping).
     this.masterVol = ctx.createGain(); this.masterVol.gain.value = this._vol.master;
+    const dcb = ctx.createBiquadFilter(); dcb.type = 'highpass'; dcb.frequency.value = 18; dcb.Q.value = 0.6;
+    const trim = ctx.createGain(); trim.gain.value = 0.42;
     const glue = ctx.createDynamicsCompressor();
-    glue.threshold.value = -20; glue.knee.value = 10; glue.ratio.value = 3; glue.attack.value = 0.012; glue.release.value = 0.25;
+    glue.threshold.value = -16; glue.knee.value = 12; glue.ratio.value = 2.5; glue.attack.value = 0.015; glue.release.value = 0.3;
     const lim = ctx.createDynamicsCompressor();
-    lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+    lim.threshold.value = -6; lim.knee.value = 3; lim.ratio.value = 14; lim.attack.value = 0.003; lim.release.value = 0.25;
     const pre = ctx.createGain(); pre.gain.value = 0.5;
-    const clip = ctx.createWaveShaper(); clip.curve = makeSoftClipCurve(); clip.oversample = 'none';
-    this.masterVol.connect(glue); glue.connect(lim); lim.connect(pre); pre.connect(clip); clip.connect(ctx.destination);
+    const clip = ctx.createWaveShaper(); clip.curve = this._curve('softclip', makeSoftClipCurve); clip.oversample = 'none';
+    this.masterVol.connect(dcb); dcb.connect(trim); trim.connect(glue); glue.connect(lim); lim.connect(pre); pre.connect(clip); clip.connect(ctx.destination);
+    this._masterTrim = trim;
     this.master = this.masterVol;
 
     this.duck = ctx.createGain(); this.duck.gain.value = this._paused ? 0.02 : 1;
@@ -195,18 +244,23 @@ export class AudioEngine {
 
     this.musicVol = ctx.createGain(); this.musicVol.gain.value = this._vol.music; this.musicVol.connect(this.duck);
     this.sfxVol = ctx.createGain(); this.sfxVol.gain.value = this._vol.sfx; this.sfxVol.connect(this.duck);
-    this.musicBus = ctx.createGain(); this.musicBus.gain.value = 0.55; this.musicBus.connect(this.musicVol);
+    // spirit-sight muffle: lowpass on the music / ambience / reverb returns (fully open = 20 kHz)
+    this.musLP = this._f('lowpass', 20000, 0.6); this.musLP.connect(this.musicVol);
+    this.ambLP = this._f('lowpass', 20000, 0.6); this.ambLP.connect(this.sfxVol);
+    this.musicBus = ctx.createGain(); this.musicBus.gain.value = 0.55; this.musicBus.connect(this.musLP);
     this.sfxBus = ctx.createGain(); this.sfxBus.gain.value = 1; this.sfxBus.connect(this.sfxVol);
-    this.ambBus = ctx.createGain(); this.ambBus.gain.value = 0.8; this.ambBus.connect(this.sfxVol);
+    this.ambBus = ctx.createGain(); this.ambBus.gain.value = 0.8; this.ambBus.connect(this.ambLP);
 
     // reverb: one shared convolver, two input mixes following their volume
     this.convolver = ctx.createConvolver();
-    this.convolver.buffer = makeForestIR(ctx, this._quality === 'low' ? 2.2 : 3.5);
+    // short IR: convolution cost scales with length; 3.5 s stereo IRs glitch on Android's background reverb thread
+    this.convolver.buffer = makeForestIR(ctx, this._quality === 'low' ? 1.4 : 2.2);
     // mono in -> stereo IR: 2 convolutions instead of 4 (true-stereo)
     this.convolver.channelCount = 1; this.convolver.channelCountMode = 'explicit';
     const verbRet = ctx.createGain(); verbRet.gain.value = 0.5;
     const verbHP = ctx.createBiquadFilter(); verbHP.type = 'highpass'; verbHP.frequency.value = 120;
-    this.convolver.connect(verbHP); verbHP.connect(verbRet); verbRet.connect(this.duck);
+    this.verbLP = this._f('lowpass', 20000, 0.6);
+    this.convolver.connect(verbHP); verbHP.connect(this.verbLP); this.verbLP.connect(verbRet); verbRet.connect(this.duck);
     this.verbSfx = ctx.createGain(); this.verbSfxVol = ctx.createGain(); this.verbSfxVol.gain.value = this._vol.sfx;
     this.verbMusic = ctx.createGain(); this.verbMusicVol = ctx.createGain(); this.verbMusicVol.gain.value = this._vol.music;
     this.verbSfx.connect(this.verbSfxVol); this.verbSfxVol.connect(this.convolver);
@@ -215,7 +269,7 @@ export class AudioEngine {
 
     // heart / body bus: lowpass + saturation so phone speakers hear the thump
     this.heartBus = ctx.createGain(); this.heartBus.gain.value = 0.9;
-    const hs = ctx.createWaveShaper(); hs.curve = this.distSoft;
+    const hs = ctx.createWaveShaper(); hs.curve = this.distSoft; hs.oversample = 'none';
     const hl = ctx.createBiquadFilter(); hl.type = 'lowpass'; hl.frequency.value = 420;
     this.heartBus.connect(hs); hs.connect(hl); hl.connect(this.sfxVol);
 
@@ -223,11 +277,28 @@ export class AudioEngine {
     this._hbNext = 0; this._brNext = 0; this._musNext = 0; this._shakuNext = 0; this._chaseNext = 0; this._chaseStep = 0;
     this._ambNext = ctx.currentTime + rand(12, 25); this._windNext = 0; this._streamNext = 0; this._ebNext = 0;
     this._birdNext = 0; this._swellNext = 0;
+    this._sightS = 0; this._sightOn = false; this._sightBed = null; this._sightNext = 0; this._sightLast = 0;
+    this._gutS = 0; this._gut = null; this._gutNext = 0; this._gutLast = 0;
+    this._breathHeld = false; this._breathVoices = new Set();
     this._gust = 0; this._gustT = 0; this._gustNextAt = ctx.currentTime + rand(4, 10); this._gustPhase = 0;
 
     if (ambience) { this._buildWind(); this._buildCrickets(); this._buildStream(); this._buildRustle(); }
     this._buildErrantBreath();
     if (music) this._buildMusic();
+  }
+
+  /** Shaper curves are shared Float32Arrays, built once per engine. */
+  _curve(key, make) {
+    AudioEngine._curves = AudioEngine._curves || new Map();
+    if (!AudioEngine._curves.has(key)) AudioEngine._curves.set(key, make());
+    return AudioEngine._curves.get(key);
+  }
+  /** Pool of up to n pre-generated variations of a procedural buffer (avoids per-call allocation / GC jank). */
+  _cached(key, n, make) {
+    let pool = this._bufCache.get(key);
+    if (!pool) { pool = []; this._bufCache.set(key, pool); }
+    if (pool.length < n) { const b = make(); pool.push(b); return b; }
+    return pool[Math.floor(Math.random() * pool.length)];
   }
 
   // persistent source helpers
@@ -236,12 +307,14 @@ export class AudioEngine {
     s.start(this.ctx.currentTime, Math.random() * buf.duration * 0.9);
     this._persist.push(s); return s;
   }
+  /** Gain that fades in from silence (persistent loops start at a random, non-zero sample). */
+  _fadeIn(v, tau = 0.4) { const g = this._g(0); g.gain.setTargetAtTime(v, this.ctx.currentTime, tau); return g; }
   _osc(type, f, detune = 0) {
     const o = this.ctx.createOscillator(); o.type = type; o.frequency.value = f; o.detune.value = detune;
     o.start(); this._persist.push(o); return o;
   }
-  _g(v = 1) { const g = this.ctx.createGain(); g.gain.value = v; return g; }
-  _f(type, f, Q = 0.707) { const b = this.ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = Q; return b; }
+  _g(v = 1) { const g = this.ctx.createGain(); g.gain.value = fin(v, 0); return g; }
+  _f(type, f, Q = 0.707) { const b = this.ctx.createBiquadFilter(); b.type = type; b.frequency.value = clamp(fin(f, 1000), 10, 22000); b.Q.value = fin(Q, 0.707); return b; }
   _chain(...nodes) { for (let i = 0; i < nodes.length - 1; i++) nodes[i].connect(nodes[i + 1]); return nodes[nodes.length - 1]; }
 
   /** Smoothed param set that skips redundant automation events. */
@@ -253,21 +326,28 @@ export class AudioEngine {
     p.setTargetAtTime(v, this.ctx.currentTime, tau);
   }
 
+  /**
+   * Spatial panner. HRTF (2 FFT convolutions per block, more while moving) is reserved for the few voices
+   * that matter for gameplay (model 'HRTF', the creature) and only in high quality; everything else is equal-power.
+   */
   _panner(ref = 2, rolloff = 1, model) {
     const p = this.ctx.createPanner();
-    p.panningModel = model || (this._quality === 'low' ? 'equalpower' : 'HRTF'); p.distanceModel = 'inverse';
+    const hrtf = model === 'HRTF' && this._quality === 'high';
+    if (hrtf) this._hrtfCount++;
+    p.panningModel = hrtf ? 'HRTF' : 'equalpower'; p.distanceModel = 'inverse';
     p.refDistance = ref; p.maxDistance = 1000; p.rolloffFactor = rolloff;
     return p;
   }
-  _setPos(p, v, smoothT = 0) {
-    if (p.positionX) {
-      if (smoothT > 0) {
-        const t = this.ctx.currentTime;
-        p.positionX.setTargetAtTime(v.x, t, smoothT); p.positionY.setTargetAtTime(v.y, t, smoothT); p.positionZ.setTargetAtTime(v.z, t, smoothT);
-      } else { p.positionX.value = v.x; p.positionY.value = v.y; p.positionZ.value = v.z; }
-    } else p.setPosition(v.x, v.y, v.z);
+  /**
+   * Positions are set as plain values (no automation): automated position/listener params force Chrome's
+   * per-sample panning path on every panner, a large CPU cost on phones. NaN/Infinity never reach the param.
+   */
+  _setPos(p, v) {
+    if (!vecOk(v)) return;
+    const x = clamp(v.x, -1e5, 1e5), y = clamp(v.y, -1e5, 1e5), z = clamp(v.z, -1e5, 1e5);
+    if (p.positionX) { p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; } else p.setPosition(x, y, z);
   }
-  _airCut(d) { return clamp(18000 / (1 + d / 14), 700, 18000); }
+  _airCut(d) { return clamp(18000 / (1 + fin(d, 0) / 14), 700, 18000); }
 
   // ------------------------------------------------------------------ voices
   /**
@@ -279,7 +359,7 @@ export class AudioEngine {
     const ctx = this.ctx;
     if (!o.system) {
       this._reap();
-      if (this._voices.length >= MAX_VOICES) {
+      if (this._voices.length >= this._maxVoices) {
         let victim = null;
         for (const v of this._voices) {
           if (!victim || v.prio < victim.prio || (v.prio === victim.prio && v.t0 < victim.t0)) victim = v;
@@ -288,8 +368,10 @@ export class AudioEngine {
         this._kill(victim);
       }
     }
-    const t0 = ctx.currentTime + 0.01 + fin(o.delay, 0);
+    // never start in the render thread's past: a late envelope would jump straight to its peak (click)
+    const t0 = Math.max(this._now(), ctx.currentTime + fin(o.delay, 0));
     const v = { prio, t0, end: t0 + dur, nodes: [], srcs: [], live: 0, freed: false, system: !!o.system };
+    this._liveVoices++;
     const out = this._g(fin(o.gain, 1));
     v.out = out; v.nodes.push(out);
     let tail = out;
@@ -331,19 +413,36 @@ export class AudioEngine {
     v.freed = true;
     for (const n of v.nodes) { try { n.disconnect(); } catch (e) { /* */ } }
     v.nodes.length = 0; v.srcs.length = 0;
+    this._liveVoices--;
+    if (this._breathVoices) this._breathVoices.delete(v);
     const i = this._voices.indexOf(v);
     if (i >= 0) this._voices.splice(i, 1);
   }
-  _kill(v) {
-    const t = this.ctx.currentTime;
-    try {
-      v.out.gain.cancelScheduledValues(t);
-      v.out.gain.setValueAtTime(v.out.gain.value, t);
-      v.out.gain.linearRampToValueAtTime(0, t + 0.04);
-    } catch (e) { /* */ }
-    for (const s of v.srcs) { try { s.stop(t + 0.05); } catch (e) { /* */ } }
+  /** Fade a voice out (no click) and stop its sources once silent; nodes are freed on 'ended'. */
+  _kill(v, fade = 0.04) {
+    if (v.freed || v.killed) return;
+    v.killed = true;
+    const t = this._now();
+    this._holdRamp(v.out.gain, t, 0, fade);
+    for (const s of v.srcs) { try { s.stop(t + fade + 0.02); } catch (e) { /* */ } }
+    v.end = Math.min(v.end, t + fade + 0.05);
     const i = this._voices.indexOf(v);
     if (i >= 0) this._voices.splice(i, 1);
+  }
+  /** Freeze a param at its current trajectory at time t, then ramp linearly to `to` (cancelAndHold where available). */
+  _holdRamp(p, t, to, dur) {
+    try {
+      if (p.cancelAndHoldAtTime) p.cancelAndHoldAtTime(t);
+      else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); }
+      p.linearRampToValueAtTime(to, t + dur);
+    } catch (e) { try { p.setTargetAtTime(to, t, dur / 4); } catch (e2) { /* */ } }
+  }
+  /** Exponential decay from v0 (value held at ts) that lands exactly on 0 at tEnd (setTarget never reaches 0). */
+  _decay(p, ts, v0, tau, tEnd) {
+    p.setTargetAtTime(0, ts, tau);
+    const tk = Math.max(ts, tEnd - Math.min(0.06, (tEnd - ts) * 0.25));
+    p.setValueAtTime(v0 * Math.exp(-(tk - ts) / tau), tk);
+    p.linearRampToValueAtTime(0, tEnd);
   }
   _reap() {
     const t = this.ctx.currentTime;
@@ -365,13 +464,14 @@ export class AudioEngine {
     const s = this.ctx.createBufferSource(); s.buffer = buf; s.playbackRate.value = rate;
     return this._src(v, s, t, t + buf.duration / rate + 0.02);
   }
-  /** Envelope: 0 -> peak (attack) -> hold -> exponential-ish release. Returns end time. */
+  /** Envelope: 0 -> peak (attack) -> hold -> exponential release that reaches exactly 0. Returns end time. */
   _env(p, t, a, peak, hold, rel) {
     p.setValueAtTime(0, t);
     p.linearRampToValueAtTime(peak, t + a);
-    if (hold > 0) p.setValueAtTime(peak, t + a + hold);
-    p.setTargetAtTime(0, t + a + hold, rel / 5);
-    return t + a + hold + rel * 1.1;
+    const ts = t + a + hold;
+    if (hold > 0) p.setValueAtTime(peak, ts);
+    this._decay(p, ts, peak, rel / 5, ts + rel);
+    return ts + rel * 1.05;
   }
   /** Filtered noise burst into dest. */
   _burst(v, t, { type = 'bandpass', f = 1000, Q = 1, a = 0.002, hold = 0, rel = 0.05, amp = 0.5, buf, f2, dest, rate = 1 }) {
@@ -402,6 +502,8 @@ export class AudioEngine {
     this._src(v, s, t, t + buf.duration + 0.01);
     return g;
   }
+  /** Cached clickTrain variations (8 per call site). */
+  _ct(key, dur, events) { return this._cached(key, 8, () => clickTrain(this.ctx, dur, events())); }
   _shaper(v, curve) { const w = this._n(v, this.ctx.createWaveShaper()); w.curve = curve || this.distSoft; return w; }
 
   // ------------------------------------------------------------------ ambience
@@ -465,7 +567,7 @@ export class AudioEngine {
     const lfo = this._osc('sine', 31); const lg = this._g(0.5); lfo.connect(lg); lg.connect(am.gain);
     const lfo2 = this._osc('sine', 0.37); const lg2 = this._g(0.25);
     this.chorusLvl = this._g(0.5); lfo2.connect(lg2); lg2.connect(this.chorusLvl.gain);
-    const cg = this._g(0.5);
+    const cg = this._fadeIn(0.5, 0.6);
     ns.connect(bp); bp.connect(am); am.connect(this.chorusLvl); this.chorusLvl.connect(cg); cg.connect(this.cricketBus);
   }
 
@@ -489,11 +591,11 @@ export class AudioEngine {
     if (this._cricketMuted || dawn > 0.85) return;
     for (const c of this.crickets) {
       while (c.next < ahead) {
-        if (c.next < now - 0.5) c.next = now + 0.02;
+        if (c.next < now + this._lead) c.next = now + this._lead + rand(0, 0.05);
         if (c.resting) { c.resting = false; c.songEnd = c.next + rand(3, 12); }
         if (c.next >= c.songEnd) { c.resting = true; c.next += rand(1, 6); continue; }
         if (Math.random() > dawn) {
-          const t = Math.max(c.next, now + 0.005);
+          const t = Math.max(c.next, now + this._lead);
           const a = rand(0.7, 1);
           for (let k = 0; k < c.pulses; k++) {
             const tp = t + k * c.pulseGap;
@@ -511,7 +613,7 @@ export class AudioEngine {
   }
 
   _buildStream() {
-    const out = this._g(1);
+    const out = this._fadeIn(1, 0.6);
     const air = this._f('lowpass', 8000, 0.5);
     const p = this._panner(8, 1);
     this._setPos(p, STREAM_POS);
@@ -534,7 +636,7 @@ export class AudioEngine {
 
   _schedStream(now, ahead) {
     if (!this.streamBands) return;
-    if (this._streamNext < now - 0.5) this._streamNext = now;
+    if (this._streamNext < now + this._lead) this._streamNext = now + this._lead;
     while (this._streamNext < ahead) {
       const t = this._streamNext;
       for (const b of this.streamBands) {
@@ -607,21 +709,23 @@ export class AudioEngine {
     // wet gurgle: narrow low band amplitude-modulated
     const gb = this._f('bandpass', 260, 5);
     const gAM = this._g(0.4);
+    // gurgle LFO: a square wave smoothed by a 45 Hz lowpass (a raw square on a gain = clicks 24x per second)
     this.ebLFO = this._osc('square', 12);
-    const lg = this._g(0.4); this.ebLFO.connect(lg); lg.connect(gAM.gain);
+    const lfoS = this._f('lowpass', 45, 0.5); this.ebLFO.connect(lfoS);
+    const lg = this._g(0.4); lfoS.connect(lg); lg.connect(gAM.gain);
     n.connect(gb); gb.connect(gAM); gAM.connect(this.ebNoise);
     // growl
     this.ebOsc = this._osc('sawtooth', 44);
     const sh = this.ctx.createWaveShaper(); sh.curve = this.distSoft;
-    const glp = this._f('lowpass', 380, 4);
-    const am = this._g(0.5); const lg2 = this._g(0.5); this.ebLFO.connect(lg2); lg2.connect(am.gain);
+    const glp = this._f('lowpass', 380, 2);
+    const am = this._g(0.5); const lg2 = this._g(0.5); lfoS.connect(lg2); lg2.connect(am.gain);
     this.ebGrowl = this._g(0);
     this.ebOsc.connect(sh); sh.connect(glp); glp.connect(am); am.connect(this.ebGrowl);
     const mix = this._g(1);
     this.ebNoise.connect(mix); this.ebGrowl.connect(mix);
     this.ebOut = this._g(0);
     this.ebAir = this._f('lowpass', 12000, 0.5);
-    this.ebPanner = this._panner(3, 1.1);
+    this.ebPanner = this._panner(3, 1.1, 'HRTF');
     this._setPos(this.ebPanner, new THREE.Vector3(0, -100, 0));
     mix.connect(this.ebOut); this.ebOut.connect(this.ebAir); this.ebAir.connect(this.ebPanner); this.ebPanner.connect(this.sfxBus);
     const vs = this._g(0.25); this.ebOut.connect(vs); vs.connect(this.verbSfx);
@@ -630,9 +734,9 @@ export class AudioEngine {
   _schedErrantBreath(now, ahead) {
     const lvl = c01(this._s.errantBreathing);
     if (lvl < 0.01 || !this._hasErrant) { if (this._ebNext < now) this._ebNext = now; return; }
-    if (this._ebNext < now - 0.5) this._ebNext = now + 0.05;
+    if (this._ebNext < now + this._lead) this._ebNext = now + this._lead;
     while (this._ebNext < ahead) {
-      const t = Math.max(this._ebNext, now + 0.01);
+      const t = this._ebNext;
       const inh = rand(1.3, 2.0), gap = rand(0.12, 0.3), exh = rand(1.7, 2.6), rest = rand(0.3, 1.1);
       const bp = this.ebBP.frequency, ng = this.ebNoise.gain, gg = this.ebGrowl.gain;
       // inhale: rising, airy, sucked through the stitched mouth
@@ -695,7 +799,7 @@ export class AudioEngine {
       });
     } else if (name === 'chase') { // chase: high tremolo cluster
       const tBP = f('bandpass', 1900, 0.9);
-      const trem = g(0.5); const tlg = g(0.5); osc('square', 11).connect(tlg); tlg.connect(trem.gain);
+      const trem = g(0.5); const tlg = g(0.5); const tsm = f('lowpass', 50, 0.5); osc('square', 11).connect(tsm); tsm.connect(tlg); tlg.connect(trem.gain);
       this._chain(tBP, trem, L.out);
       for (const [fr, dt] of [[880, -8], [932.33, 6], [1244.5, 0]]) { const o = osc('sawtooth', fr, dt); const og = g(0.2); o.connect(og); og.connect(tBP); }
     } else if (name === 'dawn') { // dawn: A major add9, warm and slow
@@ -718,10 +822,14 @@ export class AudioEngine {
       this._set(S.on.out.gain, target, tau);
     } else if (S.on) {
       this._set(S.on.out.gain, 0, tau);
-      if (now - S.last > 3) {
+      // tear down only once the setTarget tail is inaudible (7 tau), then a final short ramp to exact 0
+      if (now - S.last > Math.max(3, tau * 7)) {
         const L = S.on; S.on = null;
-        for (const o of L.srcs) { try { o.stop(); } catch (e) { /* */ } }
-        for (const n of L.nodes) { try { n.disconnect(); } catch (e) { /* */ } }
+        const t = this._now();
+        this._holdRamp(L.out.gain, t, 0, 0.05);
+        for (const o of L.srcs) { try { o.stop(t + 0.08); } catch (e) { /* */ } }
+        const nodes = L.nodes;
+        if (L.srcs[0]) L.srcs[0].onended = () => { for (const n of nodes) { try { n.disconnect(); } catch (e) { /* */ } } };
         this._last.delete(L.out.gain); if (L.lp) this._last.delete(L.lp.frequency);
       }
     }
@@ -770,7 +878,8 @@ export class AudioEngine {
     // chase percussion: 16-step pattern at 150 bpm
     if (this._chaseW > 0.05) {
       const step = 60 / 150 / 2;
-      if (this._chaseNext < now - 0.3) { this._chaseNext = now + 0.05; this._chaseStep = 0; }
+      if (this._chaseNext < now - 0.3) { this._chaseNext = now + this._lead; this._chaseStep = 0; }
+      while (this._chaseNext < now + this._lead) { this._chaseNext += step; this._chaseStep++; } // late: skip, never play in the past
       while (this._chaseNext < ahead) {
         const s = this._chaseStep % 16, t = this._chaseNext, w = this._chaseW;
         if ([0, 3, 6, 8, 11, 14].includes(s)) this._taiko(t - now, (s === 0 || s === 8 ? 0.9 : 0.55) * w);
@@ -804,7 +913,7 @@ export class AudioEngine {
     tg.gain.setValueAtTime(0, t);
     tg.gain.linearRampToValueAtTime(level * 0.6, t + 0.2);
     tg.gain.linearRampToValueAtTime(level, t + dur * 0.6);
-    tg.gain.setTargetAtTime(0, t + dur * 0.85, 0.12);
+    this._decay(tg.gain, t + dur * 0.85, level, 0.12, t + dur + 0.55);
     o.connect(tg); tg.connect(lp);
     this._src(v, o, t, t + dur + 0.6);
     this._src(v, vib, t, t + dur + 0.6);
@@ -834,7 +943,7 @@ export class AudioEngine {
     const v = this._voice(1, 0.3, { bus: this.musicBus, verb: 0.4, delay, pan: rand(-0.3, 0.3) });
     if (!v) return;
     const f = rand(1900, 2300);
-    const buf = clickTrain(this.ctx, 0.25, [{ t: 0, amp: 1, noise: 0.0015, rings: [[f, 1.2, 0.03], [f * 1.63, 0.6, 0.02]] }]);
+    const buf = this._ct('_woodClick14', 0.25, () => [{ t: 0, amp: 1, noise: 0.0015, rings: [[f, 1.2, 0.03], [f * 1.63, 0.6, 0.02]] }]);
     this._bufThrough(v, buf, v.t0, [['highpass', 600, 0.7]], amp * 0.6);
   }
 
@@ -868,9 +977,9 @@ export class AudioEngine {
 
   // ------------------------------------------------------------------ heartbeat & breathing
   _schedHeart(now, ahead) {
-    const hb = c01(this._s.heartbeat);
+    const hb = Math.max(c01(this._s.heartbeat), 0.4 * this._sightS);
     if (hb < 0.03) { this._hbNext = 0; return; }
-    if (this._hbNext < now - 0.3) this._hbNext = now + 0.05;
+    if (this._hbNext < now + this._lead) this._hbNext = now + this._lead;
     while (this._hbNext < ahead) {
       const t = this._hbNext;
       const period = 60 / (60 + 90 * hb);
@@ -893,8 +1002,8 @@ export class AudioEngine {
   _schedBreath(now, ahead) {
     const st = c01(this._s.stamina, 1);
     const lvl = 1 - smooth(0.04, 0.35, st);
-    if (lvl < 0.02) { this._brNext = 0; return; }
-    if (this._brNext < now - 0.3) this._brNext = now + 0.05;
+    if (lvl < 0.02 || this._breathHeld) { if (this._breathHeld) this._brNext = Math.max(this._brNext, now + 0.5); else this._brNext = 0; return; }
+    if (this._brNext < now + this._lead) this._brNext = now + this._lead;
     while (this._brNext < ahead) {
       const t = this._brNext;
       const ex = 1 - clamp(st / 0.35, 0, 1);
@@ -908,6 +1017,7 @@ export class AudioEngine {
   _breathGrain(delay, d, inhale, lvl, ex) {
     const v = this._voice(4, d + 0.4, { system: true, delay, verb: 0.05 });
     if (!v) return;
+    this._breathVoices.add(v);
     const t = v.t0;
     const amp = lvl * (inhale ? 0.22 : 0.3) * rand(0.85, 1.1);
     const hp = this._n(v, this._f('highpass', 350, 0.7)); hp.connect(v.out);
@@ -933,10 +1043,12 @@ export class AudioEngine {
     if (s) {
       const S = this._s;
       for (const k of ['threat', 'heartbeat', 'stamina', 'wind', 'playerSpeed', 'errantBreathing', 'dawn']) if (s[k] !== undefined) S[k] = fin(s[k], S[k]);
+      // new-feature fields: absent => 0
+      S.sight = c01(s.sight, 0); S.gutter = c01(s.gutter, 0);
       if (s.inGrass !== undefined) S.inGrass = !!s.inGrass;
       if (s.errantVisible !== undefined) S.errantVisible = !!s.errantVisible;
       if (Array.isArray(s.litLanterns)) S.litLanterns = s.litLanterns;
-      if (vecOk(s.errantPos)) { this._ep.copy(s.errantPos); this._hasErrant = true; } else if (s.errantPos === null) this._hasErrant = false;
+      if (vecOk(s.errantPos) && Math.abs(s.errantPos.x) + Math.abs(s.errantPos.z) < 1e5) { this._ep.copy(s.errantPos); this._hasErrant = true; } else if (s.errantPos === null) this._hasErrant = false;
       this._updateListener(s);
     }
     const S = this._s;
@@ -944,6 +1056,8 @@ export class AudioEngine {
     this._threatS += (c01(S.threat) - this._threatS) * k;
     this._dawnS += (c01(S.dawn) - this._dawnS) * (1 - Math.exp(-dt * 0.8));
     this._musicMix(dt);
+    this._sightMix(dt);
+    this._gutterMix(dt);
     // grass rustle
     if (this.rustleGain) {
       const sp = clamp(fin(S.playerSpeed) / 4, 0, 1.2);
@@ -956,7 +1070,7 @@ export class AudioEngine {
     const eb = this._hasErrant ? c01(S.errantBreathing) : 0;
     this._set(this.ebOut.gain, eb * 1.3, 0.15);
     if (this._hasErrant) {
-      this._setPos(this.ebPanner, this._ep, 0.04);
+      this._setPos(this.ebPanner, this._ep);
       this._set(this.ebAir.frequency, this._airCut(this._lp.distanceTo(this._ep)), 0.2);
     }
     this._syncLanterns(S.litLanterns);
@@ -965,15 +1079,15 @@ export class AudioEngine {
 
   _updateListener(s) {
     const L = this.ctx.listener;
-    if (vecOk(s.listenerPos)) this._lp.copy(s.listenerPos);
+    if (vecOk(s.listenerPos) && Math.abs(s.listenerPos.x) + Math.abs(s.listenerPos.y) + Math.abs(s.listenerPos.z) < 1e5) this._lp.copy(s.listenerPos);
     if (vecOk(s.listenerForward) && s.listenerForward.lengthSq() > 1e-6) this._lf.copy(s.listenerForward).normalize();
     if (vecOk(s.listenerUp) && s.listenerUp.lengthSq() > 1e-6) this._lu.copy(s.listenerUp).normalize();
     const p = this._lp, f = this._lf, u = this._lu;
     if (L.positionX) {
-      const t = this.ctx.currentTime, tc = 0.02;
-      L.positionX.setTargetAtTime(p.x, t, tc); L.positionY.setTargetAtTime(p.y, t, tc); L.positionZ.setTargetAtTime(p.z, t, tc);
-      L.forwardX.setTargetAtTime(f.x, t, tc); L.forwardY.setTargetAtTime(f.y, t, tc); L.forwardZ.setTargetAtTime(f.z, t, tc);
-      L.upX.setTargetAtTime(u.x, t, tc); L.upY.setTargetAtTime(u.y, t, tc); L.upZ.setTargetAtTime(u.z, t, tc);
+      // plain values (see _setPos): no per-sample panning on every panner
+      L.positionX.value = p.x; L.positionY.value = p.y; L.positionZ.value = p.z;
+      L.forwardX.value = f.x; L.forwardY.value = f.y; L.forwardZ.value = f.z;
+      L.upX.value = u.x; L.upY.value = u.y; L.upZ.value = u.z;
     } else {
       L.setPosition(p.x, p.y, p.z);
       L.setOrientation(f.x, f.y, f.z, u.x, u.y, u.z);
@@ -983,8 +1097,11 @@ export class AudioEngine {
   _syncLanterns(list) {
     const seen = new Set();
     const now = this.ctx.currentTime;
-    for (const p of list || []) {
-      if (!vecOk(p)) continue;
+    let arr = (list || []).filter(vecOk);
+    if (arr.length > MAX_LANTERNS) { // only the nearest few get a live fire loop (each costs a source + panner)
+      arr = arr.map((p) => [p, p.distanceToSquared(this._lp)]).sort((a, b) => a[1] - b[1]).slice(0, MAX_LANTERNS).map((x) => x[0]);
+    }
+    for (const p of arr) {
       const key = `${Math.round(p.x * 2)}_${Math.round(p.y * 2)}_${Math.round(p.z * 2)}`;
       seen.add(key);
       let l = this._lanterns.get(key);
@@ -1007,14 +1124,16 @@ export class AudioEngine {
     for (const [key, l] of this._lanterns) {
       if (seen.has(key)) continue;
       this._lanterns.delete(key);
-      l.g.gain.cancelScheduledValues(now); l.g.gain.setTargetAtTime(0, now, 0.15);
-      l.src.stop(now + 0.8);
+      const t = Math.max(now, this._now());
+      this._holdRamp(l.g.gain, t, 0, 0.35);
+      l.src.stop(t + 0.4);
       l.src.onended = () => { for (const n of l.nodes) { try { n.disconnect(); } catch (e) { /* */ } } };
+      this._last.delete(l.air.frequency);
     }
   }
 
   _schedule() {
-    const now = this.ctx.currentTime, ahead = now + 0.25;
+    const now = this.ctx.currentTime, ahead = now + this._lead + 0.22;
     this._schedWind(now);
     this._schedCrickets(now, ahead);
     this._schedStream(now, ahead);
@@ -1023,6 +1142,8 @@ export class AudioEngine {
     this._schedErrantBreath(now, ahead);
     this._schedMusic(now, ahead);
     this._schedAmbient(now);
+    this._schedSight(now, ahead);
+    this._schedGutter(now, ahead);
   }
 
   // ------------------------------------------------------------------ player foley
@@ -1037,19 +1158,19 @@ export class AudioEngine {
       case 'moss': {
         this._thump(v, t, r(65, 80), 42, r(0.09, 0.13), 0.16);
         this._burst(v, t, { type: 'lowpass', f: r(300, 450), Q: 1.3, a: r(0.01, 0.02), hold: 0.02, rel: r(0.1, 0.15), amp: 0.45, buf: this.pink });
-        this._bufThrough(v, clickTrain(ctx, 0.2, grainEvents(5, r(0.06, 0.12), { amp: 0.5, noise: [0.002, 0.006] })), t + 0.01, [['bandpass', r(600, 1000), 2.5]], 0.3);
+        this._bufThrough(v, this._ct('footstep1', 0.2, () => grainEvents(5, r(0.06, 0.12), { amp: 0.5, noise: [0.002, 0.006] })), t + 0.01, [['bandpass', r(600, 1000), 2.5]], 0.3);
         break;
       }
       case 'stone': {
         this._burst(v, t, { type: 'bandpass', f: r(2200, 3200), Q: 2, a: 0.001, rel: r(0.01, 0.018), amp: 0.9 });
         this._burst(v, t, { type: 'bandpass', f: r(1100, 1500), Q: 9, a: 0.001, rel: r(0.025, 0.04), amp: 0.5 });
         this._thump(v, t, r(130, 160), 90, 0.05, 0.35);
-        this._bufThrough(v, clickTrain(ctx, 0.15, grainEvents(Math.floor(r(3, 7)), r(0.05, 0.1), { amp: 0.5, noise: [0.0005, 0.002], rings: [3000, 6000, 0.6, 0.004] })), t + r(0.005, 0.02), [['highpass', 2500, 0.7]], 0.14);
+        this._bufThrough(v, this._ct('footstep2', 0.15, () => grainEvents(Math.floor(r(3, 7)), r(0.05, 0.1), { amp: 0.5, noise: [0.0005, 0.002], rings: [3000, 6000, 0.6, 0.004] })), t + r(0.005, 0.02), [['highpass', 2500, 0.7]], 0.14);
         break;
       }
       case 'wood': {
         const f = r(150, 210);
-        const buf = clickTrain(ctx, 0.35, [{ t: 0, amp: 1, noise: 0.002, rings: [[f, 0.7, r(0.03, 0.05)], [f * r(2.2, 2.5), 0.7, 0.03], [f * r(4.8, 5.4), 0.45, 0.015], [f * r(8.5, 9.5), 0.2, 0.008]] }]);
+        const buf = this._ct('footstep3', 0.35, () => [{ t: 0, amp: 1, noise: 0.002, rings: [[f, 0.7, r(0.03, 0.05)], [f * r(2.2, 2.5), 0.7, 0.03], [f * r(4.8, 5.4), 0.45, 0.015], [f * r(8.5, 9.5), 0.2, 0.008]] }]);
         this._bufThrough(v, buf, t, [['lowpass', 3500, 0.7]], 0.45);
         this._thump(v, t, 110, 70, 0.07, 0.12);
         this._burst(v, t, { type: 'bandpass', f: 3200, Q: 1.5, a: 0.001, rel: 0.006, amp: 0.2 });
@@ -1067,19 +1188,19 @@ export class AudioEngine {
       case 'grass': {
         this._burst(v, t, { type: 'bandpass', f: r(1800, 2600), Q: 0.7, a: r(0.03, 0.06), hold: 0.02, rel: r(0.12, 0.2), amp: 0.4 });
         this._burst(v, t, { type: 'bandpass', f: r(3500, 4800), Q: 1, a: 0.04, rel: 0.12, amp: 0.12 });
-        this._bufThrough(v, clickTrain(ctx, 0.25, grainEvents(Math.floor(r(6, 11)), r(0.12, 0.18), { amp: 0.4, noise: [0.001, 0.004], shape: 1 })), t, [['bandpass', r(2500, 3500), 0.8]], 0.14);
+        this._bufThrough(v, this._ct('footstep4', 0.25, () => grainEvents(Math.floor(r(6, 11)), r(0.12, 0.18), { amp: 0.4, noise: [0.001, 0.004], shape: 1 })), t, [['bandpass', r(2500, 3500), 0.8]], 0.14);
         this._thump(v, t, 75, 50, 0.06, 0.13);
         break;
       }
       case 'leaves': {
-        this._bufThrough(v, clickTrain(ctx, 0.3, grainEvents(Math.floor(r(12, 22)), r(0.14, 0.22), { amp: 0.7, noise: [0.002, 0.008], shape: 1.3 })), t, [['bandpass', r(2200, 3400), 1.1], ['lowpass', 7000, 0.7]], 0.6);
+        this._bufThrough(v, this._ct('footstep5', 0.3, () => grainEvents(Math.floor(r(12, 22)), r(0.14, 0.22), { amp: 0.7, noise: [0.002, 0.008], shape: 1.3 })), t, [['bandpass', r(2200, 3400), 1.1], ['lowpass', 7000, 0.7]], 0.6);
         this._burst(v, t, { type: 'highpass', f: 2000, Q: 0.7, a: 0.02, rel: r(0.1, 0.15), amp: 0.12 });
         this._thump(v, t, 80, 55, 0.05, 0.16);
         break;
       }
       case 'gravel': {
-        this._bufThrough(v, clickTrain(ctx, 0.32, grainEvents(Math.floor(r(18, 30)), r(0.16, 0.24), { amp: 0.8, noise: [0.0008, 0.004], rings: [1800, 4500, 0.5, 0.005] })), t, [['bandpass', r(1800, 2800), 0.9]], 0.5);
-        this._bufThrough(v, clickTrain(ctx, 0.3, grainEvents(Math.floor(r(5, 9)), 0.15, { amp: 0.8, noise: [0.003, 0.008] })), t, [['lowpass', 900, 0.9]], 0.28);
+        this._bufThrough(v, this._ct('footstep6', 0.32, () => grainEvents(Math.floor(r(18, 30)), r(0.16, 0.24), { amp: 0.8, noise: [0.0008, 0.004], rings: [1800, 4500, 0.5, 0.005] })), t, [['bandpass', r(1800, 2800), 0.9]], 0.5);
+        this._bufThrough(v, this._ct('footstep7', 0.3, () => grainEvents(Math.floor(r(5, 9)), 0.15, { amp: 0.8, noise: [0.003, 0.008] })), t, [['lowpass', 900, 0.9]], 0.28);
         this._thump(v, t, 90, 60, 0.06, 0.24);
         break;
       }
@@ -1087,7 +1208,7 @@ export class AudioEngine {
       default: {
         this._thump(v, t, r(80, 95), 55, r(0.07, 0.09), 0.22);
         this._burst(v, t, { type: 'lowpass', f: r(550, 850), Q: 0.8, a: 0.003, rel: r(0.06, 0.09), amp: 0.45 });
-        this._bufThrough(v, clickTrain(ctx, 0.2, grainEvents(Math.floor(r(6, 11)), r(0.06, 0.11), { amp: 0.6, noise: [0.0008, 0.003] })), t, [['bandpass', r(1200, 2000), 0.8]], 0.3);
+        this._bufThrough(v, this._ct('footstep8', 0.2, () => grainEvents(Math.floor(r(6, 11)), r(0.06, 0.11), { amp: 0.6, noise: [0.0008, 0.003] })), t, [['bandpass', r(1200, 2000), 0.8]], 0.3);
       }
     }
   }
@@ -1100,7 +1221,7 @@ export class AudioEngine {
     const sh = this._shaper(v); sh.connect(v.out);
     this._thump(v, t, 75, 34, 0.2, 0.7, sh);
     this._burst(v, t, { type: 'lowpass', f: 500, Q: 0.8, a: 0.003, rel: 0.15, amp: 0.45, buf: this.pink });
-    this._bufThrough(v, clickTrain(this.ctx, 0.3, grainEvents(12, 0.14, { amp: 0.6, noise: [0.001, 0.004] })), t, [['bandpass', 1800, 0.8]], 0.2);
+    this._bufThrough(v, this._ct('playerLand9', 0.3, () => grainEvents(12, 0.14, { amp: 0.6, noise: [0.001, 0.004] })), t, [['bandpass', 1800, 0.8]], 0.2);
     this._burst(v, t + 0.01, { type: 'bandpass', f: 2400, Q: 0.6, a: 0.02, rel: 0.16, amp: 0.1 }); // cloth
   }
 
@@ -1108,7 +1229,7 @@ export class AudioEngine {
   errantStep(pos, intensity = 1) {
     if (!vecOk(pos)) return;
     const I = clamp(fin(intensity, 1), 0, 1.5);
-    const v = this._voice(3, 1, { pos, ref: 4, verb: 0.35, gain: 0.4 + 0.8 * I });
+    const v = this._voice(3, 1, { pos, ref: 4, verb: 0.35, gain: 0.4 + 0.8 * I, model: 'HRTF' });
     if (!v) return;
     const t = v.t0, ctx = this.ctx;
     const sh = this._shaper(v); sh.connect(v.out);
@@ -1118,12 +1239,12 @@ export class AudioEngine {
     const ev = [];
     const n = 2 + Math.floor(Math.random() * 2);
     for (let i = 0; i < n; i++) ev.push({ t: rand(0.02, 0.08), amp: rand(0.5, 1), noise: 0.0006, rings: [[rand(2800, 4600), 0.7, rand(0.003, 0.007)]] });
-    this._bufThrough(v, clickTrain(ctx, 0.2, ev), t, [['highpass', 1800, 0.7]], 0.3);
+    this._bufThrough(v, this._ct('errantStep10', 0.2, () => ev), t, [['highpass', 1800, 0.7]], 0.3);
   }
 
   errantClick(pos) {
     if (!vecOk(pos)) return;
-    const v = this._voice(2, 1, { pos, ref: 3, verb: 0.35 });
+    const v = this._voice(2, 1, { pos, ref: 3, verb: 0.35, model: 'HRTF' });
     if (!v) return;
     const ev = [];
     let tt = 0;
@@ -1145,7 +1266,7 @@ export class AudioEngine {
   _chatter(pos, level = 1, delay = 0) {
     if (!vecOk(pos)) return;
     const dur = rand(0.45, 0.9);
-    const v = this._voice(2, dur + 0.5, { pos, ref: 3, verb: 0.3, delay, gain: level });
+    const v = this._voice(2, dur + 0.5, { pos, ref: 3, verb: 0.3, delay, gain: level, model: 'HRTF' });
     if (!v) return;
     const ev = [];
     let tt = 0;
@@ -1188,7 +1309,7 @@ export class AudioEngine {
     env.gain.linearRampToValueAtTime(amp, t + 0.12);
     env.gain.linearRampToValueAtTime(amp * 0.75, t + 0.45 * D);
     env.gain.linearRampToValueAtTime(amp * 0.95, t + 0.62 * D);
-    env.gain.setTargetAtTime(0, t + 0.75 * D, D * 0.08);
+    this._decay(env.gain, t + 0.75 * D, amp * 0.95, D * 0.08, t + D + 0.05);
     const f0 = 165 * pitch;
     const curve = [[0, f0], [0.32, f0 * 3.2], [0.45 * D, f0 * 2.5], [0.62 * D, f0 * 3.6], [D, f0 * 1.1]];
     const mk = (type, mul, det, g) => {
@@ -1223,7 +1344,7 @@ export class AudioEngine {
   errantScream(pos) {
     const spatial = vecOk(pos);
     const D = 2.5;
-    const v = this._voice(4, D + 0.5, spatial ? { pos, ref: 7, rolloff: 0.8, verb: 0.7 } : { verb: 0.7 });
+    const v = this._voice(4, D + 0.5, spatial ? { pos, ref: 7, rolloff: 0.8, verb: 0.7, model: 'HRTF' } : { verb: 0.7 });
     if (!v) return;
     this._screamInto(v, v.t0, D, rand(0.92, 1.08), 0.55);
     // sub layer for weight
@@ -1234,7 +1355,7 @@ export class AudioEngine {
   errantWhisper(pos) {
     const spatial = vecOk(pos);
     const D = rand(1.6, 2.6);
-    const v = this._voice(2, D + 0.6, spatial ? { pos, ref: 2, verb: 0.5 } : { verb: 0.5 });
+    const v = this._voice(2, D + 0.6, spatial ? { pos, ref: 2, verb: 0.5, model: 'HRTF' } : { verb: 0.5 });
     if (!v) return;
     const t = v.t0;
     const nz = this._noise(v, t, D + 0.3);
@@ -1276,7 +1397,7 @@ export class AudioEngine {
         const o = this.ctx.createOscillator(); o.frequency.value = ff;
         const g = this._n(v, this._g(0));
         g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(aa * amp, t + 0.004);
-        g.gain.setTargetAtTime(0, t + 0.004, d / 4.5);
+        this._decay(g.gain, t + 0.004, aa * amp, d / 4.5, t + d * 1.1);
         o.connect(g); g.connect(dest || v.out);
         this._src(v, o, t, t + d * 1.15);
       };
@@ -1317,7 +1438,7 @@ export class AudioEngine {
     const trem = this._n(v, this._g(0.6)); const tl = ctx.createOscillator(); tl.frequency.value = 14;
     const tlg = this._n(v, this._g(0.4)); tl.connect(tlg); tlg.connect(trem.gain);
     const g = this._n(v, this._g(0));
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.32, t + 1.25); g.gain.setTargetAtTime(0, t + 1.3, 0.06);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.32, t + 1.25); this._decay(g.gain, t + 1.3, 0.32, 0.06, t + 1.75);
     hp.connect(bp); bp.connect(trem); trem.connect(g); g.connect(v.out);
     this._src(v, tl, t, t + 1.8);
     for (const [f, dt] of [[440, -10], [466.16, 8], [622.25, 0], [659.25, -5], [932.33, 12]]) {
@@ -1357,7 +1478,7 @@ export class AudioEngine {
     [[440, 0], [659.25, 0.9], [880, 1.8]].forEach(([f, d]) => this._bell(v, t + d, f, 0.12, AudioEngine.RIN));
     const lp = this._n(v, this._f('lowpass', 700, 0.7)); lp.frequency.setValueAtTime(700, t); lp.frequency.exponentialRampToValueAtTime(1800, t + 2.5);
     const g = this._n(v, this._g(0));
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.4, t + 1.6); g.gain.setValueAtTime(0.4, t + 3.8); g.gain.setTargetAtTime(0, t + 3.8, 0.7);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.4, t + 1.6); g.gain.setValueAtTime(0.4, t + 3.8); this._decay(g.gain, t + 3.8, 0.4, 0.7, t + 7.4);
     lp.connect(g); g.connect(v.out);
     for (const f of [110, 164.81, 220, 277.18, 329.63, 493.88]) {
       for (const [type, dt, a] of [['sawtooth', -5, 0.06], ['triangle', 4, 0.12]]) {
@@ -1384,7 +1505,7 @@ export class AudioEngine {
     if (!v) return;
     const t = v.t0, ctx = this.ctx;
     const g = this._n(v, this._g(0));
-    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.25, t + 1.2); g.gain.setTargetAtTime(0, t + 2.2, 0.4);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.25, t + 1.2); this._decay(g.gain, t + 2.2, 0.25, 0.4, t + 3.7);
     const lp = this._n(v, this._f('lowpass', 900, 0.6)); lp.connect(g); g.connect(v.out);
     for (const f of [110, 164.81, 220]) { const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f; const og = this._n(v, this._g(0.3)); o.connect(og); og.connect(lp); this._src(v, o, t, t + 3.8); }
     this._shaku(0.3, 329.63, 2.2, 0.14);
@@ -1395,7 +1516,7 @@ export class AudioEngine {
     const v = this._voice(4, 1.6, { verb: 0.1, pan: 0.15 });
     if (!v) return;
     const t = v.t0, ctx = this.ctx;
-    const scratch = clickTrain(ctx, 0.22, grainEvents(70, 0.18, { amp: 0.6, noise: [0.0005, 0.002], shape: 1 }));
+    const scratch = this._ct('matchStrike11', 0.22, () => grainEvents(70, 0.18, { amp: 0.6, noise: [0.0005, 0.002], shape: 1 }));
     this._bufThrough(v, scratch, t, [['bandpass', 3200, 0.7], ['highpass', 1200, 0.7]], 0.5);
     this._burst(v, t, { type: 'bandpass', f: 2500, Q: 0.6, a: 0.03, hold: 0.1, rel: 0.05, amp: 0.15 });
     const tf = t + 0.17;
@@ -1412,11 +1533,11 @@ export class AudioEngine {
     const v = this._voice(3, 0.6, { verb: 0.05, pan: -0.1 });
     if (!v) return;
     const t = v.t0, ctx = this.ctx;
-    this._bufThrough(v, clickTrain(ctx, 0.12, [
+    this._bufThrough(v, this._ct('lanternToggle12', 0.12, () => [
       { t: 0, amp: 0.8, noise: 0.0006, rings: [[rand(2800, 3300), 0.7, 0.004]] },
       { t: 0.025, amp: 0.5, noise: 0.0005, rings: [[rand(2000, 2400), 0.6, 0.004]] },
     ]), t, [['highpass', 900, 0.7]], 0.4);
-    this._bufThrough(v, clickTrain(ctx, 0.2, grainEvents(9, 0.1, { amp: 0.4, noise: [0.001, 0.003] })), t, [['highpass', 3000, 0.7]], 0.12);
+    this._bufThrough(v, this._ct('lanternToggle13', 0.2, () => grainEvents(9, 0.1, { amp: 0.4, noise: [0.001, 0.003] })), t, [['highpass', 3000, 0.7]], 0.12);
     if (on) this._burst(v, t + 0.02, { type: 'bandpass', f: 300, f2: 1300, Q: 0.9, a: 0.06, rel: 0.25, amp: 0.25, buf: this.pink });
     else this._burst(v, t + 0.01, { type: 'lowpass', f: 900, f2: 280, Q: 0.8, a: 0.01, rel: 0.18, amp: 0.3, buf: this.pink });
   }
@@ -1428,8 +1549,10 @@ export class AudioEngine {
     if (p < 0) {
       if (this._ignite) {
         const ig = this._ignite; this._ignite = null;
-        for (const g of ig.gains) { g.gain.cancelScheduledValues(now); g.gain.setTargetAtTime(0, now, 0.06); }
-        for (const s of ig.srcs) s.stop(now + 0.4);
+        const t = this._now();
+        for (const g of ig.gains) { this._holdRamp(g.gain, t, 0, 0.25); this._last.delete(g.gain); }
+        this._last.delete(ig.hbp.frequency); this._last.delete(ig.rl.frequency);
+        for (const s of ig.srcs) s.stop(t + 0.3);
         ig.srcs[0].onended = () => { for (const n of ig.nodes) { try { n.disconnect(); } catch (e) { /* */ } } };
       }
       return;
