@@ -121,6 +121,7 @@ export class UI {
     this.prompt.textContent = s.prompt || '';
     this.prompt.classList.toggle('show', !!s.prompt && !this.touch);
     this.btnInteract.classList.toggle('show', !!s.prompt);
+    if (s.label && this.btnInteract.textContent !== s.label) this.btnInteract.textContent = s.label;
     this.hold.classList.toggle('show', s.hold > 0);
     this.holdArc.style.strokeDashoffset = String(251.3 * (1 - s.hold));
     this.crosshair.classList.toggle('active', !!s.prompt);

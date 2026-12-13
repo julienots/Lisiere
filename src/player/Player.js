@@ -155,7 +155,8 @@ export class Player {
 
     // stamina
     const sprinting = wantsSprint && this.speed > 3;
-    if (sprinting) this.stamina -= dt / 6.5;
+    if (this.breathHeld) this.stamina -= dt * 0.13;     // holding the breath burns the air reserve
+    else if (sprinting) this.stamina -= dt / 6.5;
     else this.stamina += dt / (this.crouched ? 6 : 8.5) * (this.speed < 0.3 ? 1.4 : 1);
     this.stamina = clamp(this.stamina, 0, 1);
     if (this.stamina <= 0.01) this.exhausted = true;

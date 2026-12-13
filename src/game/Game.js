@@ -110,7 +110,7 @@ export class Game {
     this.checkpoint = { x: START.x, z: START.z, yaw: START.yaw };
     this.stats = { start: performance.now(), time: 0, deaths: 0, spotted: 0 };
     this.ai.aggression = 0; this.ai.hunt = false; this.ai.leashT = 40;
-    this.ai.calmT = 45; this.ai.fakeT = 20; this.ai.screamCooldown = 0;
+    this.ai.calmT = 45; this.ai.fakeT = 20; this.ai.appT = 50; this.ai.screamCooldown = 0;
     this.model.uniforms.uStitch.value = [0, 0, 0, 0];
     this.finalChase = false;
     this.powers.reset();
@@ -140,6 +140,8 @@ export class Game {
     this.input.enabled = true;
     this.input.reset();
     this.hold = 0;
+    this.player.breathHeld = false; this.gutter = 0; this._gasp = 0;
+    if (this._breathHeld) { this._breathHeld = false; this.audio.breathHold?.(false); }
   }
 
   pause() {
@@ -171,6 +173,7 @@ export class Game {
   onCaught() {
     if (this.state !== 'play') return;
     this.state = 'caught';
+    if (this._breathHeld) { this._breathHeld = false; this.player.breathHeld = false; this.audio.breathHold?.(false); }
     this.caughtT = 0;
     this.stats.deaths++;
     this.input.enabled = false;
@@ -264,6 +267,45 @@ export class Game {
     this.powers.update(dt, inp);
     this.ui.setPowers(this.powers.hud());
 
+    // the flame knows before you do: when it is close and unseen, the lantern gutters and chokes
+    {
+      const ai = this.ai;
+      const unseen = !this.playerLooksAt(this.rig.chestWorld(V()), 0.75);
+      const active = !['banished', 'sealed', 'apparition', 'vanish', 'dormant'].includes(ai.state);
+      const g = active && unseen ? clamp(1 - (ai.distance - 4) / 14, 0, 1) : 0;
+      this.gutter = damp(this.gutter || 0, g, g > (this.gutter || 0) ? 1.5 : 3, dt);
+      if (this.gutter > 0.02 && p.lanternOn) {
+        this._gutT = (this._gutT || 0) + dt * (8 + this.gutter * 18);
+        const choke = this.gutter * (0.35 + 0.35 * Math.max(0, Math.sin(this._gutT)) + 0.3 * Math.max(0, Math.sin(this._gutT * 2.7 + 1.3)));
+        const f = 1 - Math.min(0.85, choke);
+        p.light.intensity *= f; p.paper.emissiveIntensity *= f;
+      }
+    }
+
+    // hiding in the grass with it right there: hold your breath (costs stamina; a gasp gives you away)
+    let breathPrompt = '';
+    {
+      const ai = this.ai;
+      const close = p.hidden && ai.distance < 7 && ['search', 'investigate', 'wander', 'stalk'].includes(ai.state);
+      const holding = close && inp.interact && !this._gasp;
+      if (close) breathPrompt = this.ui.touch ? 'Retenir' : 'Maintenir E : retiens ton souffle';
+      if (holding) {
+        if (p.stamina <= 0.01) {      // out of air: a loud gasp
+          this._gasp = 3;
+          ai.awareness = Math.min(1, ai.awareness + 0.7); ai.lastKnown.copy(p.pos);
+          this.ui.toast('Tu as manqué d’air.', 2.5);
+        }
+      } else if (close && ai.distance < 4.5) {
+        // it hears you breathe
+        ai.awareness = Math.min(1, ai.awareness + dt * 0.3);
+        if (ai.awareness > 0.3) ai.lastKnown.copy(p.pos);
+      }
+      if (this._gasp > 0) this._gasp -= dt;
+      const held = holding && p.stamina > 0.01 && !(this._gasp > 0);
+      if (held !== !!this._breathHeld) { this._breathHeld = held; this.audio.breathHold?.(held); }
+      p.breathHeld = held;
+    }
+
     // tōrō interaction
     let prompt = '', near = null;
     for (const t of this.world.toros) {
@@ -321,7 +363,8 @@ export class Game {
       if (this._hb <= 0) { this._hb = 60 / (70 + prox * 80); navigator.vibrate(18); }
     }
 
-    this.ui.updateHUD(dt, { stamina: p.stamina, exhausted: p.exhausted, prompt, hold: this.hold, hidden: p.hidden, lanternOn: p.lanternOn, crouched: p.crouched });
+    if (breathPrompt) prompt = breathPrompt;
+    this.ui.updateHUD(dt, { stamina: p.stamina, exhausted: p.exhausted, prompt, label: breathPrompt ? 'Retenir' : 'Allumer', hold: this.hold, hidden: p.hidden, lanternOn: p.lanternOn, crouched: p.crouched });
   }
 
   lightToro(t) {

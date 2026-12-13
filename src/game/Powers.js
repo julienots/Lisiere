@@ -190,7 +190,7 @@ export class Powers {
   // the target must be close, in front and in plain sight
   _target() {
     const g = this.game, ai = g.ai;
-    if (['banished', 'sealed', 'attack', 'dormant'].includes(ai.state)) return false;
+    if (['banished', 'sealed', 'attack', 'dormant', 'apparition', 'vanish'].includes(ai.state)) return false;
     const chest = ai.rig.chestWorld(this._tmp);
     const cam = g.camera.position;
     const d = chest.distanceTo(cam);

@@ -55,6 +55,8 @@ export class ErrantAI {
 
   setState(s) {
     if (s === this.state) return;
+    // never leave it half-dissolved if something interrupts the vanishing
+    if (this.state === 'vanish' && this._model) this._model.uniforms.uDissolve.value = 0;
     this.state = s; this.stateT = 0; this.path = null; this.repathT = 0;
   }
 
@@ -134,14 +136,16 @@ export class ErrantAI {
 
   // ---------------------------------------------------------------- update
   update(dt, player, game) {
+    this._model = game.model;
     this.stateT += dt;
     this.screamCooldown -= dt;
     const pp = player.pos;
     const dist = Math.hypot(pp.x - this.pos.x, pp.z - this.pos.z);
     this.distance = dist;
     const lit = this.world.litToroPositions();
-    this.seen = this.state !== 'dormant' && this.state !== 'banished' && this.canSee(player);
-    const heard = this.state !== 'dormant' && this.state !== 'banished' && this.hear(player);
+    const blind = this.state === 'dormant' || this.state === 'banished' || this.state === 'apparition' || this.state === 'vanish';
+    this.seen = !blind && this.canSee(player);
+    const heard = !blind && this.hear(player);
     if (this.seen) { this.awareness = Math.min(1, this.awareness + dt * (1.4 + this.aggression)); this.lastKnown.copy(pp); }
     else if (heard) { this.awareness = Math.min(1, this.awareness + dt * 0.6); this.lastKnown.copy(pp); }
     else this.awareness = Math.max(0, this.awareness - dt * 0.08);
@@ -256,6 +260,26 @@ export class ErrantAI {
         mode = 'frozen'; this.speed = 0;
         break;
       }
+      case 'apparition': {
+        // it stands at the edge of the fog, perfectly still, watching. Looked at, it crumbles away.
+        mode = 'idle'; this.speed = 0;
+        look = V(pp.x, pp.y + 1.5, pp.z);
+        this.yaw = Math.atan2(pp.x - this.pos.x, pp.z - this.pos.z);
+        const lookedAt = game.playerLooksAt(this.rig.chestWorld(V()), 0.965);
+        this._appSeen = lookedAt ? (this._appSeen || 0) + dt : Math.max(0, (this._appSeen || 0) - dt * 0.5);
+        if (this._appSeen > 0.3 || dist < 13 || this.stateT > 12) {
+          if (this._appSeen > 0.3 || dist < 13) { this.audio?.vanish?.(this.rig.chestWorld(V())); this.setState('vanish'); }
+          else this._relocate(player);   // never noticed: slip away silently
+        }
+        break;
+      }
+      case 'vanish': {
+        mode = 'idle'; this.speed = 0;
+        game.model.uniforms.uDissolve.value = Math.min(1, this.stateT / 0.65);
+        if (Math.random() < dt * 40) { const c = this.rig.chestWorld(V()); this.world.embers.emit(c.x, c.y - 0.6 + Math.random() * 1.4, c.z, 2, 0.5, 0.9); }
+        if (this.stateT > 0.8) { game.model.uniforms.uDissolve.value = 0; this._relocate(player); }
+        break;
+      }
       case 'sealed': {
         // pinned by the ofuda: rigid, shuddering, the stitches straining; then it backs away from the player
         mode = 'frozen'; this.speed = 0;
@@ -264,7 +288,7 @@ export class ErrantAI {
         break;
       }
     }
-    if (nearFire && S !== 'attack' && S !== 'banished' && S !== 'recoil' && S !== 'dormant' && S !== 'sealed') this.setState('recoil');
+    if (nearFire && !['attack', 'banished', 'recoil', 'dormant', 'sealed', 'apparition', 'vanish'].includes(S)) this.setState('recoil');
     this.mode = mode;
     this.lookTarget = look;
 
@@ -283,6 +307,37 @@ export class ErrantAI {
       this.clickT = 2 + Math.random() * 5;
       if (dist < 30) this.audio?.errantClick(head);
     }
+  }
+
+  _relocate(player) {
+    this._appSeen = 0;
+    this.spawnAway(player.pos, 48);
+    this.calmT = Math.max(this.calmT, 20);
+    this._wgoal = null;
+    this.setState('wander');
+  }
+
+  // put it at the fog's edge, just outside the field of view, in plain line of sight
+  tryApparition(player, game) {
+    const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);   // camera forward on the ground
+    const base = Math.atan2(fx, fz);
+    for (let i = 0; i < 24; i++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const a = base + side * (1.1 + Math.random() * 0.35), d = 17 + Math.random() * 7;
+      const x = player.pos.x + Math.sin(a) * d, z = player.pos.z + Math.cos(a) * d;
+      if (Math.hypot(x, z) > PLAY_RADIUS - 6 || !this.world.nav.walkable(x, z)) continue;
+      if (Math.abs(this.world.terrain.heightAt(x, z) - player.pos.y) > 3.5) continue;
+      if (this.world.litToroPositions().some(f => Math.hypot(f.x - x, f.z - z) < 12)) continue;
+      if (!this.world.colliders.segmentClear(player.pos.x, player.pos.z, x, z, 0.3, 0.05)) continue;
+      this.pos.set(x, this.world.terrain.heightAt(x, z), z);
+      this.yaw = Math.atan2(player.pos.x - x, player.pos.z - z);
+      this.rig.place(this.pos, this.yaw);
+      this._appSeen = 0;
+      this.setState('apparition');
+      this.audio?.apparition?.(this.rig.chestWorld(V()));
+      return true;
+    }
+    return false;
   }
 
   // struck by an ofuda
@@ -304,6 +359,11 @@ export class ErrantAI {
 
   // a scare without danger: whisper behind the player, a silhouette far away
   director(dt, player, game) {
+    // apparitions: a glimpse at the fog's edge every minute or so while it roams far away
+    this.appT = (this.appT ?? 45) - dt;
+    if (this.appT <= 0 && this.state === 'wander' && !this.hunt && !game.finalChase && this.distance > 30 && !player.hidden) {
+      this.appT = this.tryApparition(player, game) ? 55 + Math.random() * 50 : 6;
+    }
     // leash: never let it drift far away; it comes back unseen, through the fog, preferably from behind
     this.leashT -= dt;
     const calmStates = ['wander', 'search', 'investigate'];
@@ -322,7 +382,7 @@ export class ErrantAI {
         break;
       }
     }
-    if (this.hunt && !['attack', 'banished', 'recoil', 'scream', 'sealed'].includes(this.state)) {
+    if (this.hunt && !['attack', 'banished', 'recoil', 'scream', 'sealed', 'apparition', 'vanish'].includes(this.state)) {
       this.awareness = 1; this.lastKnown.copy(player.pos);
       if (this.state !== 'chase' && !player.hidden) this.setState('chase');
     }
