@@ -5,7 +5,7 @@ import { Colliders } from './Colliders.js';
 import { Vegetation } from './Vegetation.js';
 import { Sky } from './Sky.js';
 import { NavGrid } from './NavGrid.js';
-import { Flame, Fireflies, Mist, Embers, updateFire } from './Effects.js';
+import { Flame, Fireflies, Embers, updateFire } from './Effects.js';
 import * as Props from './Props.js';
 import { TORO, TORII, SHRINE, HOUSES, WELL, JIZO, GRASS_ZONES, STREAM, PATHS, BAMBOO, PLAY_RADIUS, grassAt } from './Layout.js';
 import { mulberry32 } from './Noise.js';
@@ -23,10 +23,10 @@ export class World {
 
     // lights
     this.moonDir = new THREE.Vector3(-0.45, 0.62, -0.64).normalize();
-    this.moon = new THREE.DirectionalLight(0x9db3d9, 0.55);
+    this.moon = new THREE.DirectionalLight(0x9db3d9, 0.75);
     this.moon.position.copy(this.moonDir).multiplyScalar(100);
     scene.add(this.moon); scene.add(this.moon.target);
-    this.hemi = new THREE.HemisphereLight(0x22304a, 0x0c0906, 0.55);
+    this.hemi = new THREE.HemisphereLight(0x2a3a58, 0x0c0906, 0.7);
     scene.add(this.hemi);
     scene.fog = new THREE.FogExp2(FOG_COLOR.clone(), 0.034);
     scene.background = FOG_COLOR.clone();
@@ -42,8 +42,6 @@ export class World {
 
     this.fireflies = new Fireflies([...GRASS_ZONES, { x: -70, z: 40, r: 14 }, { x: -76, z: 70, r: 10 }], this.terrain, quality.low ? 120 : 260);
     scene.add(this.fireflies.points);
-    this.mist = new Mist(quality.low ? 14 : 26);
-    scene.add(this.mist.group);
     this.embers = new Embers(160);
     scene.add(this.embers.points);
 
@@ -122,7 +120,6 @@ export class World {
     updateFire(dt);
     const pr = window.devicePixelRatio || 1;
     this.fireflies.update(dt, pr, fear);
-    this.mist.update(dt, camPos, this.terrain, lanternPos, lanternOn);
     this.embers.update(dt, pr);
     if (this.terrain.water.material.userData.shader) this.terrain.water.material.userData.shader.uniforms.uTime.value = this.time;
     for (const t of this.toros) {

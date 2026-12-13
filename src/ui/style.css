@@ -96,9 +96,9 @@ input[type=checkbox] { accent-color: var(--ember); width: 20px; height: 20px; }
 #touch-ui { display: none; }
 body.touch #touch-ui { display: block; }
 body:not(.touch) #btn-pause { display: none; }
-#btn-interact { right: calc(16vw + var(--safe-r)); bottom: calc(30vh + var(--safe-b)); width: 96px; height: 96px; font-size: 18px; opacity: 0; pointer-events: none; }
+#btn-interact { right: calc(16vw + var(--safe-r)); bottom: calc(max(30vh, 6vh + 92px) + var(--safe-b)); width: 96px; height: 96px; font-size: 18px; opacity: 0; pointer-events: none; }
 #btn-interact.show { opacity: 1; pointer-events: auto; border-color: rgba(255,122,42,0.7); }
-#btn-lantern { right: calc(4vw + var(--safe-r)); bottom: calc(30vh + var(--safe-b)); font-family: 'Mincho', serif; font-size: 28px; }
+#btn-lantern { right: calc(4vw + var(--safe-r)); bottom: calc(max(30vh, 10vh + 86px) + var(--safe-b)); font-family: 'Mincho', serif; font-size: 28px; }
 #btn-crouch { right: calc(15vw + var(--safe-r)); bottom: calc(6vh + var(--safe-b)); }
 #btn-sprint { right: calc(4vw + var(--safe-r)); bottom: calc(10vh + var(--safe-b)); }
 #stick { position: absolute; width: 130px; height: 130px; margin: -65px; border-radius: 50%; border: 1px solid rgba(233,224,207,0.18); background: radial-gradient(circle, rgba(0,0,0,0.0) 40%, rgba(255,255,255,0.05)); opacity: 0; transition: opacity 0.25s; left: 18vw; top: 70vh; }

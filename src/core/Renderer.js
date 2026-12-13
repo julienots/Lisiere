@@ -24,7 +24,7 @@ export class Renderer {
     this.scale = 1;            // dynamic resolution factor
     this.post = true;
     this.fsCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.fx = { fear: 0, fade: 0, exposure: 1.0, flash: 0, red: 0, time: 0, letterbox: 0, desat: 0 };
+    this.fx = { fear: 0, fade: 0, exposure: 1.35, flash: 0, red: 0, time: 0, letterbox: 0, desat: 0 };
 
     this.brightMat = new THREE.ShaderMaterial({
       uniforms: { tSrc: { value: null }, uThreshold: { value: 0.9 } },

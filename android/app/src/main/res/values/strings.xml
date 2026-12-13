@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lisière</string>
+    <string name="title_activity_main">Lisière</string>
+    <string name="package_name">com.lisiere.horror</string>
+    <string name="custom_url_scheme">com.lisiere.horror</string>
+</resources>

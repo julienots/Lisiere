@@ -155,8 +155,10 @@ export class ErrantRig {
     for (const L of this.legs) {
       const w = this.toWorld(L.neutral, V());
       w.y = this.terrain.heightAt(w.x, w.z);
-      L.world.copy(w); L.planted = true; L.swing = 0; L.yaw = yaw; L.plantPos = w.clone();
+      L.world.copy(w); L.planted = true; L.swing = 0; L.yaw = yaw; L.plantPos = w.clone(); L.lift = 0; L.sink = 0;
     }
+    this.pelvisY = this.rest.B.y; this.pelvisVY = 0; this.bodyGround = 0; this.vel.set(0, 0, 0);
+    this.sway.set(0, 0, 0); this.swayVel.set(0, 0, 0); this._lastChestW = null; this._cvPrev = null;
   }
 
   // ------------------------------------------------------------------ main update
@@ -169,7 +171,8 @@ export class ErrantRig {
     const P = MODES[mode];
     const speedMul = c.speedMul || 1;
 
-    // body transform from the controller
+    // body transform from the controller; a jump of more than 2 m is a teleport, not motion
+    if (this.pos.distanceTo(c.pos) > 2 || !isFinite(this.pelvisY)) this.place(c.pos, c.yaw);
     const prevPos = this._tmp.v.copy(this.pos);
     this.pos.copy(c.pos);
     this.vel.copy(this.pos).sub(prevPos).divideScalar(Math.max(dt, 1e-4));
@@ -184,7 +187,11 @@ export class ErrantRig {
     this.blend.arm = damp(this.blend.arm, P.arm, 3, dt);
 
     // ---------------------------------------------------------- stepping
-    const stepTime = P.stepTime / Math.sqrt(speedMul) * clamp(1.25 - speed * 0.04, 0.85, 1.25);
+    // cadence adapts to speed so a foot never has to travel more than maxStride per step
+    const run = mode === 'run' || mode === 'attack';
+    const maxStride = (run ? 1.55 : 0.85) * (c.strideMul || 1);
+    const cycleK = run ? 1.25 : 2.3;            // walk: one foot at a time (+gap); run: overlapping swings
+    const stepTime = clamp(maxStride / (cycleK * Math.max(speed, 0.05)), run ? 0.2 : 0.3, P.stepTime / Math.sqrt(speedMul));
     const tmpT = V();
     let swinging = 0, maxSwingProg = 0;
     for (const L of this.legs) if (!L.planted) { swinging++; maxSwingProg = Math.max(maxSwingProg, L.swing); }
@@ -196,21 +203,22 @@ export class ErrantRig {
       return t;
     });
     const errs = this.legs.map((L, i) => Math.hypot(L.world.x - targets[i].x, L.world.z - targets[i].z));
-    const thresh = Math.max(0.09, speed * stepTime * 0.55);
+    const thresh = Math.max(0.09, Math.min(speed * stepTime * 0.9, maxStride * 0.5));
     const order = errs[0] >= errs[1] ? [0, 1] : [1, 0];
     for (const i of order) {
       const L = this.legs[i];
       L.stepTimer += dt;
       if (!L.planted) continue;
       const other = this.legs[1 - i];
-      const run = mode === 'run' || mode === 'attack';
       const otherOk = other.planted ? other.stepTimer > stepTime * 0.18 : (run && other.swing > 0.5);
       const yawErr = Math.abs(angleDiff(L.yaw, this.yaw));
       const need = errs[i] > thresh || yawErr > 0.6 || (speed < 0.05 && errs[i] > 0.07 && L.stepTimer > 0.6);
-      if (need && otherOk && swinging < (run ? 2 : 1)) {
+      const emergency = errs[i] > maxStride * 1.4;     // fell behind (teleport, hard turn): step regardless
+      if (errs[i] > 3) { L.world.copy(targets[i]); L.plantPos = L.world.clone(); continue; }
+      if (need && ((otherOk && swinging < (run ? 2 : 1)) || (emergency && swinging < 2))) {
         L.planted = false; L.swing = 0; L.from.copy(L.world); L.to.copy(targets[i]); L.stepTimer = 0;
         L.fromYaw = L.yaw;
-        L.lastStepTime = stepTime * (0.85 + Math.random() * 0.25);   // asymmetric, never a perfect cycle
+        L.lastStepTime = stepTime * (0.9 + Math.random() * 0.18) * (L.s === 'D' ? 1.04 : 0.97) * (emergency ? 0.7 : 1); // asymmetric
         swinging++;
       }
     }
@@ -314,7 +322,7 @@ export class ErrantRig {
         const dx = A.x - pelvis.x, dz = A.z - pelvis.z;
         const h = Math.sqrt(Math.max(maxL * maxL - dx * dx - dz * dz, 0));
         const ny = A.y + h;
-        if (ny < pelvis.y) { pelvis.y = ny; this.pelvisY = Math.min(this.pelvisY, ny + 0.05); }
+        if (ny < pelvis.y) { pelvis.y = Math.max(ny, R.B.y * 0.55 + this.bodyGround); this.pelvisY = Math.min(this.pelvisY, pelvis.y + 0.05); }
       }
     }
     const roll = swingSide * 0.07 * Math.sin(Math.PI * swingProg);

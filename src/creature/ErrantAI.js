@@ -34,6 +34,8 @@ export class ErrantAI {
     this.attackT = 0;
     this.caught = false;
     this.paused = false;
+    this.leashT = 25;
+    this.hunt = false;            // final chase: always knows where the player is
   }
 
   spawnAway(playerPos, minDist = 55) {
@@ -61,6 +63,7 @@ export class ErrantAI {
     const eye = this.rig.headWorld(V());
     const pe = V(player.pos.x, player.pos.y + player.eye * 0.9, player.pos.z);
     const d = eye.distanceTo(pe);
+    if (!isFinite(d)) return false;
     // sight range: fog-limited, the lantern makes the player visible from far away
     let range = 13 + this.aggression * 5;
     if (player.lanternLevel > 0.5) range = 34 + this.aggression * 8;
@@ -124,7 +127,7 @@ export class ErrantAI {
     for (let i = 0; i < 40; i++) {
       const a = Math.random() * Math.PI * 2, d = radius * (0.4 + Math.random() * 0.6);
       const x = near.x + Math.cos(a) * d, z = near.z + Math.sin(a) * d;
-      if (Math.hypot(x, z) < PLAY_RADIUS - 8 && this.world.nav.walkable(x, z)) return V(x, 0, z);
+      if (Math.hypot(x, z) < PLAY_RADIUS - 8 && this.world.nav.walkable(x, z) && !this.world.litToroPositions().some(f => Math.hypot(f.x - x, f.z - z) < 11)) return V(x, 0, z);
     }
     return near.clone();
   }
@@ -159,11 +162,11 @@ export class ErrantAI {
       case 'wander': {
         // roam, drifting toward the player over time (the director decides how close)
         this.calmT -= dt;
-        mode = 'walk'; speed = 1.25 + this.aggression * 0.4;
+        mode = 'walk'; speed = (this.calmT < 0 ? 1.75 : 1.35) + this.aggression * 0.4;
         if (!this._wgoal || this.pos.distanceTo(this._wgoal) < 3 || this.stateT > 25) {
-          const drift = this.calmT < 0 ? 0.75 : 0.35;
+          const drift = this.calmT < 0 ? 0.92 : 0.5;
           const center = this.pos.clone().lerp(pp, drift);
-          this._wgoal = this.randomWanderGoal(center, this.calmT < 0 ? 18 : 30);
+          this._wgoal = this.randomWanderGoal(center, this.calmT < 0 ? 9 : 22);
           this.stateT = 0;
         }
         this.followPath(this._wgoal, speed, dt, 3);
@@ -172,7 +175,7 @@ export class ErrantAI {
         if (this._pause > 0) { this._pause -= dt; speed = 0; mode = 'idle'; this.speed *= 0.9; }
         if (this.seen && this.awareness > 0.35) { this.spotted(game); }
         else if (heard || this.awareness > 0.3) this.setState('investigate');
-        else if (this.calmT < -25 && dist < 40 && !playerSafe) this.setState('stalk');
+        else if (this.calmT < -10 && dist < 32 && !playerSafe) this.setState('stalk');
         break;
       }
       case 'investigate': {
@@ -215,25 +218,31 @@ export class ErrantAI {
       }
       case 'chase': {
         mode = 'run'; look = V(pp.x, pp.y + 1.3, pp.z);
-        speed = 4.15 + this.aggression * 0.95;
-        // rubber band: a bit slower right after spotting, faster when far
-        if (dist > 20) speed += 0.6;
+        // first contact is escapable (sprint 4.7 m/s); every tōrō lit makes it faster
+        speed = 3.8 + this.aggression * 1.3;
+        if (dist > 20 && this.aggression > 0) speed += 0.6;
         const target = this.seen ? pp : this.lastKnown;
         this.followPath(target, speed, dt, 0.35);
         if (dist < 1.7 && !playerSafe) { this.setState('attack'); game.onCaught(); }
         if (playerSafe && dist < 14) this.setState('recoil');
         if (!this.seen && this.awareness < 0.55 && this.stateT > 4) this.setState('investigate');
+        // before the first flame it only tests the player: it breaks off after a while
+        if (this.aggression === 0 && !this.hunt && this.stateT > 11 && dist > 5) { this.awareness = 0.5; this.setState('search'); }
         if (player.hidden && dist > 4 && this.stateT > 2) { this.awareness = Math.min(this.awareness, 0.5); this.setState('search'); }
         break;
       }
       case 'recoil': {
         mode = 'recoil'; look = V(pp.x, pp.y + 1.3, pp.z);
         const from = nearFire || lit[0] || pp;
-        const away = this.pos.clone().sub(from).setY(0).normalize().multiplyScalar(12).add(this.pos);
-        this.followPath(away, 1.6, dt, 1.0);
+        if (!this._away || this.stateT < dt * 1.5) {
+          const dir = this.pos.clone().sub(from).setY(0); if (dir.lengthSq() < 1e-4) dir.set(1, 0, 0);
+          this._away = this.randomWanderGoal(this.pos.clone().addScaledVector(dir.normalize(), 16), 5);
+        }
+        this.followPath(this._away, 1.8, dt, 1.0);
         const want = Math.atan2(from.x - this.pos.x, from.z - this.pos.z);
         this.yaw += clamp(angleDiff(want, this.yaw), -3 * dt, 3 * dt);   // backs away facing the fire
-        if (this.stateT > 3.5) { this.calmT = 15; this.setState('wander'); }
+        if (this.stateT > 3.5 && !nearFire) { this.calmT = 15; this.setState('wander'); }
+        if (this.stateT > 9) { this.calmT = 15; this.setState('wander'); this._wgoal = this._away; }
         break;
       }
       case 'attack': {
@@ -282,6 +291,28 @@ export class ErrantAI {
 
   // a scare without danger: whisper behind the player, a silhouette far away
   director(dt, player, game) {
+    // leash: never let it drift far away; it comes back unseen, through the fog, preferably from behind
+    this.leashT -= dt;
+    const calmStates = ['wander', 'search', 'investigate'];
+    if (this.leashT <= 0 && calmStates.includes(this.state) && this.distance > 55 && !game.playerLooksAt(this.rig.chestWorld(V()), 0.3)) {
+      this.leashT = 20;
+      const back = Math.atan2(Math.sin(player.yaw), Math.cos(player.yaw));   // camera looks along -Z rotated by yaw
+      for (let i = 0; i < 60; i++) {
+        const a = back + (Math.random() - 0.5) * 2.2, d = 34 + Math.random() * 14;
+        const x = player.pos.x + Math.sin(a) * d, z = player.pos.z + Math.cos(a) * d;
+        if (Math.hypot(x, z) > PLAY_RADIUS - 6 || !this.world.nav.walkable(x, z)) continue;
+        if (this.world.litToroPositions().some(f => Math.hypot(f.x - x, f.z - z) < 12)) continue;
+        this.pos.set(x, this.world.terrain.heightAt(x, z), z);
+        this.yaw = Math.atan2(player.pos.x - x, player.pos.z - z);
+        this.rig.place(this.pos, this.yaw);
+        this._wgoal = null; this.setState('wander');
+        break;
+      }
+    }
+    if (this.hunt && this.state !== 'attack' && this.state !== 'banished' && this.state !== 'recoil' && this.state !== 'scream') {
+      this.awareness = 1; this.lastKnown.copy(player.pos);
+      if (this.state !== 'chase' && !player.hidden) this.setState('chase');
+    }
     if (this.state !== 'wander') return;
     this.fakeT -= dt;
     if (this.fakeT <= 0) {

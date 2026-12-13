@@ -1,4 +1,5 @@
 // Entry point: quality detection, boot, main loop, UI wiring.
+import './core/GroundFog.js';
 import { Renderer } from './core/Renderer.js';
 import { Input } from './core/Input.js';
 import { AudioEngine } from './core/Audio.js';
@@ -65,8 +66,10 @@ async function boot() {
   applySettings();
 
   let last = performance.now();
+  window.__renderOnce = () => renderer.render(game.scene, game.camera, 1 / 30);
   const frame = (now) => {
     let dt = (now - last) / 1000; last = now;
+    if (window.__hold) { requestAnimationFrame(frame); return; }
     if (dt > 0.1) dt = 0.1;
     game.update(dt);
     renderer.render(game.scene, game.camera, dt);

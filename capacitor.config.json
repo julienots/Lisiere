@@ -1,0 +1,7 @@
+{
+  "appId": "com.lisiere.horror",
+  "appName": "Lisière",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#000000", "allowMixedContent": false, "webContentsDebuggingEnabled": false },
+  "server": { "androidScheme": "https" }
+}

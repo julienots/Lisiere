@@ -26,7 +26,7 @@ function lanternGeometryParts() {
 }
 
 function paperMaterial() {
-  const m = new THREE.MeshStandardMaterial({ color: 0xf2dcb0, emissive: 0xffa040, emissiveIntensity: 1.6, roughness: 0.8, side: THREE.DoubleSide });
+  const m = new THREE.MeshStandardMaterial({ color: 0xe8c89a, emissive: 0xff8a30, emissiveIntensity: 1.0, roughness: 0.8, side: THREE.DoubleSide });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uGlow = { value: 1 };
     m.userData.shader = sh;
@@ -89,7 +89,8 @@ export class Player {
     this.stick.add(new THREE.Mesh(parts.tip, wood));
     this.lanternHolder.add(this.stick);
     this.lanternHolder.traverse(o => { if (o.isMesh) { o.renderOrder = 10; o.frustumCulled = false; } });
-    this.lanternHolder.position.set(-0.30, -0.12, -0.55);
+    this.lanternHolder.position.set(-0.4, -0.24, -0.66);
+    this.lanternHolder.scale.setScalar(0.72);
     camera.add(this.lanternHolder);
     this.light = new THREE.PointLight(0xffa25a, 0, 15, 1.7);
     this.light.position.set(0, 0, 0);
@@ -220,14 +221,14 @@ export class Player {
     s.vz += (-g * s.az - dmp * s.vz + acc.x * 0.9 + inp.lookDx * 14) * dt;
     s.ax = clamp(s.ax + s.vx * dt, -0.7, 0.7); s.az = clamp(s.az + s.vz * dt, -0.7, 0.7);
     this.lanternPivot.rotation.set(s.ax + Math.sin(this.bob) * bobAmt * 1.5, 0, s.az);
-    this.lanternHolder.position.set(-0.30 + bobX * 0.3, -0.13 + bobY * 0.5 - (this.crouched ? 0.03 : 0), -0.55);
+    this.lanternHolder.position.set(-0.4 + bobX * 0.3, -0.24 + bobY * 0.5 - (this.crouched ? 0.03 : 0), -0.66);
     this.lanternHolder.rotation.z = this.lanternOn ? 0 : 0;
     // lantern lighting: on/off fade, candle flicker, dimmer when hiding the light
     this.flicker += dt;
     const fl = 0.88 + Math.sin(this.flicker * 11.3) * 0.05 + Math.sin(this.flicker * 17.9) * 0.04 + (Math.random() - 0.5) * 0.04;
     this.lanternLevel = damp(this.lanternLevel, this.lanternOn ? 1 : 0, this.lanternOn ? 5 : 9, dt);
-    this.light.intensity = this.lanternLevel * fl * 6.5;
-    this.paper.emissiveIntensity = 0.08 + this.lanternLevel * fl * 1.7;
+    this.light.intensity = this.lanternLevel * fl * 8.5;
+    this.paper.emissiveIntensity = 0.05 + this.lanternLevel * fl * 0.62;
     this.lanternHolder.visible = true;
     this.lantern.getWorldPosition(this.lanternWorld);
   }

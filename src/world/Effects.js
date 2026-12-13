@@ -101,51 +101,6 @@ void main(){ vec3 p = position;
 }
 
 // --------------------------------------------------------------- ground mist: soft sheets around the camera
-export class Mist {
-  constructor(count = 26) {
-    const r = mulberry32(5);
-    this.items = [];
-    const g = new THREE.PlaneGeometry(1, 1);
-    this.uniforms = { uTime: { value: 0 }, uColor: { value: new THREE.Color(0.10, 0.12, 0.15) }, uLantern: { value: new THREE.Vector3() }, uLanternOn: { value: 0 } };
-    const m = new THREE.ShaderMaterial({
-      uniforms: this.uniforms, transparent: true, depthWrite: false,
-      vertexShader: `varying vec2 vUv; varying vec3 vW; void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-      fragmentShader: `uniform float uTime; uniform vec3 uColor; uniform vec3 uLantern; uniform float uLanternOn; varying vec2 vUv; varying vec3 vW;
-float h(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
-float n(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
-void main(){ vec2 c = vUv - 0.5; float r = length(c)*2.0;
-  float f = n(vW.xz*0.12 + uTime*0.03) * 0.6 + n(vW.xz*0.35 - uTime*0.05) * 0.4;
-  float a = smoothstep(1.0, 0.2, r) * f * 0.22;
-  float lit = uLanternOn * smoothstep(9.0, 0.0, distance(vW, uLantern));
-  vec3 col = uColor + vec3(0.9,0.45,0.15) * lit * 0.35;
-  gl_FragColor = vec4(col, a); }`,
-    });
-    for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(g, m);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.renderOrder = 3;
-      const s = 10 + r() * 14;
-      mesh.scale.set(s, s, 1);
-      this.items.push({ mesh, ox: (r() - 0.5) * 70, oz: (r() - 0.5) * 70, h: 0.3 + r() * 1.4, sp: 0.2 + r() * 0.4 });
-    }
-    this.group = new THREE.Group();
-    this.items.forEach(it => this.group.add(it.mesh));
-  }
-  update(dt, cam, terrain, lanternPos, lanternOn) {
-    this.uniforms.uTime.value += dt;
-    this.uniforms.uLantern.value.copy(lanternPos);
-    this.uniforms.uLanternOn.value = lanternOn;
-    for (const it of this.items) {
-      it.ox += it.sp * dt; // drift with the wind
-      let x = cam.x + it.ox, z = cam.z + it.oz;
-      // wrap inside a 70 m box around the camera
-      if (it.ox > 35) it.ox -= 70;
-      if (x - cam.x > 35) x -= 70;
-      it.mesh.position.set(x, terrain.heightAt(x, z) + it.h, z);
-    }
-  }
-}
-
 // --------------------------------------------------------------- embers for the tōrō and the jumpscare
 export class Embers {
   constructor(max = 120) {

@@ -32,7 +32,7 @@ export class Game {
     this.checkpoint = { x: START.x, z: START.z, yaw: START.yaw };
     this.hold = 0;
     this.fear = 0;
-    this.endingT = 0;
+    this.endingT = 0; this._endShake = false; this._winShown = false;
     this.caughtT = 0;
     this.dawn = 0;
     this.titleWaypoint = 0;
@@ -98,8 +98,8 @@ export class Game {
     for (const t of this.world.toros) { t.lit = false; t.progress = 0; }
     this.world.shrineLight.intensity = 0;
     this.checkpoint = { x: START.x, z: START.z, yaw: START.yaw };
-    this.stats = { start: performance.now(), deaths: 0, spotted: 0 };
-    this.ai.aggression = 0;
+    this.stats = { start: performance.now(), time: 0, deaths: 0, spotted: 0 };
+    this.ai.aggression = 0; this.ai.hunt = false; this.ai.leashT = 40;
     this.ai.calmT = 45; this.ai.fakeT = 20; this.ai.screamCooldown = 0;
     this.model.uniforms.uStitch.value = [0, 0, 0, 0];
     this.finalChase = false;
@@ -113,6 +113,8 @@ export class Game {
     this.player.lanternOn = true; this.player.lanternLevel = 0;
     this.player.lanternHolder.visible = true;
     this.ai.spawnAway(this.player.pos, this.finalChase ? 38 : 60);
+    // breathing room after a (re)spawn: it roams far before it starts closing in again
+    if (!this.finalChase) { this.ai.calmT = Math.max(this.ai.calmT, 30); this.ai.leashT = Math.max(this.ai.leashT, 30); }
     this.ai.setState(this.finalChase ? 'chase' : 'dormant');
     this.ai.awareness = this.finalChase ? 1 : 0;
     this.ai.lastKnown.copy(this.player.pos);
@@ -185,10 +187,11 @@ export class Game {
     this.scene.fog.color.copy(night).lerp(dawnC, k);
     this.scene.fog.density = 0.034 - k * 0.012;
     this.scene.background.copy(this.scene.fog.color);
-    this.world.moon.color.setRGB(0.62 + k * 0.4, 0.70 + k * 0.1, 0.85 - k * 0.3);
-    this.world.moon.intensity = 0.55 + k * 1.6;
-    this.world.hemi.intensity = 0.55 + k * 1.4;
-    this.world.hemi.color.setRGB(0.13 + k * 0.5, 0.19 + k * 0.35, 0.29 + k * 0.2);
+    // a pale, misty dawn rather than a golden one: soft warm key, cool grey sky fill
+    this.world.moon.color.setRGB(0.62 + k * 0.32, 0.70 + k * 0.12, 0.85 - k * 0.14);
+    this.world.moon.intensity = 0.75 + k * 0.85;
+    this.world.hemi.intensity = 0.7 + k * 1.0;
+    this.world.hemi.color.setRGB(0.165 + k * 0.3, 0.227 + k * 0.26, 0.345 + k * 0.18);
   }
 
   // ------------------------------------------------------------------ frame
@@ -237,6 +240,7 @@ export class Game {
   }
 
   updatePlay(dt, inp) {
+    this.stats.time += dt;
     const p = this.player, ai = this.ai, R = this.renderer.fx;
     if (inp.pause) { this.pause(); return; }
     const s = this.ui.settings;
@@ -333,6 +337,7 @@ export class Game {
         this.ai.spawnAway(this.player.pos, 32);
         this.ai.awareness = 1; this.ai.lastKnown.copy(this.player.pos);
         this.ai.screamCooldown = 0;
+        this.ai.hunt = true;
         this.ai.spotted(this);
       }, 2500);
     }
@@ -366,7 +371,7 @@ export class Game {
     if (t > 2.4 && !this._deadShown) {
       this._deadShown = true;
       const left = this.world.toros.filter(x => !x.lit).length;
-      document.getElementById('dead-sub').textContent = left === 4 ? 'La nuit est longue. Garde ta lanterne basse quand il rôde.' : `Il reste ${left} tōrō à rallumer. Ceux qui brûlent te protègent.`;
+      document.getElementById('dead-sub').textContent = left === 4 ? 'La nuit est longue. Éteins ta lanterne et accroupis-toi dans les herbes quand il rôde.' : left === 0 ? 'Si près du torii. Les tōrō allumés le font reculer : cours de flamme en flamme.' : `Il reste ${left} tōrō à rallumer. Ceux qui brûlent le tiennent à distance.`;
       this.ui.show('dead');
       this.state = 'dead';
       R.red = 0; R.flash = 0;
@@ -382,19 +387,25 @@ export class Game {
 
   startEnding() {
     this.state = 'ending';
-    this.endingT = 0;
+    this.endingT = 0; this._endShake = false; this._winShown = false;
     this.input.enabled = false;
     this.ui.showHUD(false);
     this.player.locked = true;
-    // make sure the Errant is visible behind the player, at the edge of the shrine light
+    // the Errant charges from behind, along the path: place it 16 m back with a clear line of sight
     const p = this.player.pos;
-    const d = this.ai.pos.distanceTo(p);
-    if (d > 22 || !this.playerLooksAtFrom(p, this.ai.pos)) {
-      const back = V(p.x + (Math.random() - 0.5) * 3, 0, p.z + 13);
-      back.y = this.world.terrain.heightAt(back.x, back.z);
-      this.ai.pos.copy(back);
-      this.rig.place(back, Math.PI);
+    let best = null;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const x = p.x + Math.sin(a) * 16, z = p.z + Math.cos(a) * 16;
+      if (!this.world.nav.walkable(x, z) || !this.playerLooksAtFrom(p, { x, z })) continue;
+      const score = Math.cos(a) * 2 - Math.abs(this.world.terrain.heightAt(x, z) - p.y);   // prefer south (behind) and level ground
+      if (!best || score > best.score) best = { x, z, score };
     }
+    if (!best) best = { x: p.x, z: p.z + 12 };
+    this.ai.pos.set(best.x, this.world.terrain.heightAt(best.x, best.z), best.z);
+    this.ai.yaw = Math.atan2(p.x - best.x, p.z - best.z);
+    this.rig.place(this.ai.pos, this.ai.yaw);
+    this.ai.speed = 0;
     this.ai.setState('banished');
     this.audio.sting('victory');
   }
@@ -404,14 +415,30 @@ export class Game {
     this.endingT += dt;
     const t = this.endingT, p = this.player, R = this.renderer.fx, U = this.model.uniforms;
     R.letterbox = damp(R.letterbox, 1, 2, dt);
-    p.lookOverride = this.rig.headWorld(V()).add(V(0, -0.4, 0));
+    // watch it, then lower the eyes to the mask lying in the grass
+    const look = this.rig.headWorld(V()).add(V(0, -0.35, 0));
+    const k = clamp((t - 4.2) / 2.2, 0, 1);
+    if (k > 0) {
+      const tp = V(p.pos.x - this.ai.pos.x, 0, p.pos.z - this.ai.pos.z).normalize();
+      const g = V(this.ai.pos.x + tp.x * 1.1, 0, this.ai.pos.z + tp.z * 1.1);
+      g.y = this.world.terrain.heightAt(g.x, g.z) + 0.1;
+      look.lerp(g, k * k * (3 - 2 * k) * 0.62);
+    }
+    p.lookOverride = look;
     p.update(dt, { move: { x: 0, y: 0 }, lookDx: 0, lookDy: 0 }, {});
+    p.lanternHolder.position.y -= Math.min(1, t) * 0.5;     // the lantern drops out of frame
+    // it charges, the dawn catches it mid-stride, it recoils and freezes
+    const toP = V(p.pos.x - this.ai.pos.x, 0, p.pos.z - this.ai.pos.z);
+    const dP = toP.length();
+    const runSpeed = t < 1.7 ? 7.2 : t < 2.4 ? 1.5 : 0;
+    if (dP > 3.6 && runSpeed > 0) { this.ai.pos.addScaledVector(toP.normalize(), runSpeed * dt); this.ai.pos.y = this.world.terrain.heightAt(this.ai.pos.x, this.ai.pos.z); }
     this.ai.yaw = Math.atan2(p.pos.x - this.ai.pos.x, p.pos.z - this.ai.pos.z);
-    this.rig.update(dt, { pos: this.ai.pos, yaw: this.ai.yaw, mode: t < 2.5 ? 'recoil' : 'frozen', lookTarget: this.camera.position });
+    this.rig.update(dt, { pos: this.ai.pos, yaw: this.ai.yaw, mode: t < 1.7 ? 'run' : t < 3 ? 'recoil' : 'frozen', lookTarget: this.camera.position });
     // the four stitches glow, the dawn rises, the Errant turns to ash, its mask falls
     U.uStitch.value = [1, 1, 1, 1];
     U.uOpen.value = damp(U.uOpen.value, 0, 3, dt);
-    U.uFlash.value = t < 3 ? 1.5 : damp(U.uFlash.value, 0, 1, dt);
+    U.uFlash.value = t > 1.7 && t < 3 ? 0.55 : damp(U.uFlash.value, 0, 1.5, dt);
+    if (t > 1.7 && !this._endShake) { this._endShake = true; p.shake = 0.7; this.audio.errantScream(this.rig.headWorld(V())); }
     this.setDawn(clamp((t - 1.5) / 7, 0, 1));
     if (t > 3) U.uDissolve.value = clamp((t - 3) / 5, 0, 1);
     if (t > 3.8) U.uMaskDrop.value = clamp((t - 3.8) / 1.1, 0, 1);
@@ -422,7 +449,7 @@ export class Game {
     this.audio.update(dt, { ...this.audioState(0, 0, 0), dawn: clamp((t - 1.5) / 7, 0, 1) });
     if (t > 10.5 && !this._winShown) {
       this._winShown = true;
-      const secs = (performance.now() - this.stats.start) / 1000;
+      const secs = this.stats.time;
       const best = +(localStorage.getItem('lisiere.best') || 0);
       if (!best || secs < best) localStorage.setItem('lisiere.best', String(secs));
       document.getElementById('win-sub').textContent = `Nuit survécue en ${fmt(secs)}. Repérée ${this.stats.spotted} fois, attrapée ${this.stats.deaths} fois.\nLe masque repose dans l'herbe. L'Errant dort encore cent ans.`;

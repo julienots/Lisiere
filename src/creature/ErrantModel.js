@@ -18,7 +18,7 @@ function partOf(name) {
   if (/^Bord de la gueule/.test(name)) return PART.MOUTH;
   if (/^Crocs du gouffre/.test(name)) return PART.TEETH;
   if (/^(Chevelure noire|Mèches argentées|Cheveux épars|cheveux)/.test(name)) return PART.HAIR;
-  if (/^(Mesh|Regard_[DG]|Derrière les yeux|Gueule sous le masque)$/.test(name)) return PART.MASK;
+  if (/^(Mesh|masque|Regard_[DG]|Derrière les yeux|Gueule sous le masque)$/i.test(name)) return PART.MASK;
   return PART.BODY;
 }
 
@@ -206,7 +206,7 @@ vPart = aPart; vHang = aHang; vModel = position;
     float t = uMaskDrop;
     vec3 c = vec3(0.0, 0.0, 0.6);
     vec3 p = transformed - c;
-    float a = t * 1.35;
+    float a = -t * 1.45;   // tips backwards: it lands face up, staring at the sky
     p = vec3(p.x, p.y * cos(a) - p.z * sin(a), p.y * sin(a) + p.z * cos(a));
     transformed = p + c + vec3(0.0, -t * t * 9.8, t * 1.6);
   }
