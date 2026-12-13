@@ -1,0 +1,10 @@
+import { NodeIO } from '@gltf-transform/core';
+import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
+import { MeshoptDecoder } from 'meshoptimizer';
+await MeshoptDecoder.ready;
+const io=new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({'meshopt.decoder':MeshoptDecoder});
+const d=await io.read(process.argv[2]);const r=d.getRoot();
+console.log('skins',r.listSkins().length,'nodes',r.listNodes().length,'anims',r.listAnimations().length);
+const rows=r.listMeshes().map(m=>[m.getName(),m.listPrimitives().reduce((a,p)=>a+(p.getIndices()?.getCount()||0)/3,0)]).sort((a,b)=>b[1]-a[1]);
+console.log(rows.slice(0,25).map(x=>x.join(':')).join('  '));
+console.log('skinned nodes',r.listNodes().filter(n=>n.getSkin()).length);

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Lisière</title>
+<link rel="stylesheet" href="./src/ui/style.css">
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="touch-zone"></div>
+
+<div id="loading" class="screen">
+  <div class="kanji-big">境</div>
+  <div class="load-bar"><div id="load-fill"></div></div>
+  <div id="load-text">La lisière se dessine…</div>
+</div>
+
+<div id="title" class="screen hidden">
+  <div class="title-block">
+    <div class="kanji-title">境</div>
+    <h1>LISIÈRE</h1>
+    <p class="subtitle">Quatre lanternes. Une nuit. Un errant.</p>
+  </div>
+  <div class="menu">
+    <button data-action="play" class="primary">Entrer dans la forêt</button>
+    <button data-action="settings">Réglages</button>
+    <button data-action="credits">Crédits</button>
+  </div>
+  <div class="hint">Avec un casque, c'est pire.</div>
+  <div id="best-time" class="best"></div>
+</div>
+
+<div id="intro" class="screen hidden">
+  <p id="intro-text"></p>
+  <div class="skip">Toucher pour continuer</div>
+</div>
+
+<div id="hud" class="hidden">
+  <div id="crosshair"></div>
+  <div id="lanterns"><span>灯</span><span>灯</span><span>灯</span><span>灯</span></div>
+  <svg id="stamina" viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" class="track"/><circle id="stamina-arc" cx="50" cy="50" r="44" class="arc"/></svg>
+  <div id="prompt"></div>
+  <svg id="hold" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" class="track"/><circle id="hold-arc" cx="50" cy="50" r="40" class="arc"/></svg>
+  <div id="toast"></div>
+  <div id="hidden-eye">隠</div>
+  <button id="btn-pause" class="tbtn small" aria-label="Pause">❚❚</button>
+  <div id="touch-ui">
+    <div id="stick"><div id="stick-knob"></div></div>
+    <button id="btn-interact" class="tbtn big">Allumer</button>
+    <button id="btn-lantern" class="tbtn">灯</button>
+    <button id="btn-crouch" class="tbtn">Accroupie</button>
+    <button id="btn-sprint" class="tbtn">Courir</button>
+  </div>
+</div>
+
+<div id="pause" class="screen hidden">
+  <h2>Pause</h2>
+  <div class="menu">
+    <button data-action="resume" class="primary">Reprendre</button>
+    <button data-action="settings">Réglages</button>
+    <button data-action="restart">Recommencer la nuit</button>
+    <button data-action="quit">Retour au titre</button>
+  </div>
+</div>
+
+<div id="settings" class="screen hidden">
+  <h2>Réglages</h2>
+  <div class="settings-grid">
+    <label>Sensibilité <input type="range" id="set-sens" min="0.3" max="2.5" step="0.05"></label>
+    <label>Qualité
+      <select id="set-quality"><option value="low">Basse</option><option value="medium">Moyenne</option><option value="high">Haute</option></select>
+    </label>
+    <label>Musique <input type="range" id="set-music" min="0" max="1" step="0.05"></label>
+    <label>Effets <input type="range" id="set-sfx" min="0" max="1" step="0.05"></label>
+    <label class="check"><input type="checkbox" id="set-vib"> Vibrations</label>
+    <label class="check"><input type="checkbox" id="set-inv"> Inverser l'axe vertical</label>
+  </div>
+  <div class="menu"><button data-action="back" class="primary">Retour</button></div>
+</div>
+
+<div id="credits" class="screen hidden">
+  <h2>Crédits</h2>
+  <p class="credits">
+    Conception, Errant et direction : le développeur<br>
+    Rig, outils Blender et premières animations : ChatGPT (Blender Rig Master)<br>
+    Jeu, rig procédural, IA, rendu, son synthétisé : Claude<br><br>
+    Polices : Cormorant Garamond, Shippori Mincho (SIL Open Font License)<br>
+    Tous les sons sont générés en direct. Aucun échantillon.
+  </p>
+  <div class="menu"><button data-action="back" class="primary">Retour</button></div>
+</div>
+
+<div id="dead" class="screen hidden">
+  <div class="kanji-big red">鬼</div>
+  <h2>Il t'a trouvée.</h2>
+  <p id="dead-sub"></p>
+  <div class="menu">
+    <button data-action="retry" class="primary">Rallumer la lanterne</button>
+    <button data-action="quit">Retour au titre</button>
+  </div>
+</div>
+
+<div id="win" class="screen hidden">
+  <div class="kanji-big gold">暁</div>
+  <h2>L'aube.</h2>
+  <p id="win-sub"></p>
+  <div class="menu">
+    <button data-action="quit" class="primary">Retour au titre</button>
+  </div>
+</div>
+
+<div id="rotate" class="screen">
+  <p>Tourne ton téléphone.</p>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
