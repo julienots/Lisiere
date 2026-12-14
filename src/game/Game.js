@@ -1,6 +1,7 @@
 // Game orchestration: states (title, intro, play, pause, caught, ending), objectives, checkpoints, cutscenes,
 // audio and post-processing drivers.
 import { GF } from '../core/GroundFog.js';
+import { Hands } from '../player/Hands.js';
 import { Powers } from './Powers.js';
 import * as THREE from 'three';
 import { World, FOG_COLOR } from '../world/World.js';
@@ -57,6 +58,8 @@ export class Game {
       if (this.player && settingsVib(this.ui) && pos.distanceTo(this.player.pos) < 12 && navigator.vibrate) navigator.vibrate(Math.round(10 + intensity * 25));
     };
     this.player = new Player(this.camera, this.world, this.audio);
+    try { await document.fonts.load('600 56px Mincho', '霊'); } catch (e) { /* the seal falls back to a serif */ }
+    this.hands = new Hands(await Hands.load('assets/hand.glb'), this.camera, this.player);
     this.powers = new Powers(this);
     onProgress(0.92, 'Le brouillard monte…');
     // pre-compile shaders for everything visible later (avoids hitches on first sight)
@@ -234,6 +237,16 @@ export class Game {
       this.world.update(dt, this.camera.position, p.pos, p.lanternWorld, p.lanternLevel, this.fear);
       GF.time.value += dt; GF.lantern.value = p.lanternLevel;
       this.world.grass.update(dt, this.camera, p.pos, this.rig.root.visible ? this.ai.pos : null);
+    }
+    // Aki's hands
+    if (this.state !== 'pause') {
+      const pl = this.state === 'play';
+      this.hands.visible = p.lanternHolder.visible && (pl || this.state === 'caught' || this.state === 'intro');
+      this.hands.update(dt, {
+        sight: pl && this.powers.sightOn, breathHold: pl && !!p.breathHeld, sprint: pl && p.speed > 3.2,
+        interact: pl && this.hold > 0 && this.hold < 1, fear: this.fear || 0, caught: this.state === 'caught',
+        hide: !this.hands.visible || this.state === 'intro',
+      });
     }
     // creature visibility culling (fog hides it beyond ~60 m)
     this.rig.root.visible = this.state === 'title' || this.ai.distance === undefined || this.ai.distance < 70;

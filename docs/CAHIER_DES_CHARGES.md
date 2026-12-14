@@ -27,8 +27,23 @@ Allume les quatre tōrō. À chaque flamme, un fil se resserre mais l'Errant le 
 | Regarder | glisser sur la moitié droite (sensibilité réglable) | souris (pointer lock) |
 | Courir | pousser le joystick au bout, ou bouton | Shift |
 | S'accroupir | bouton | Ctrl / C |
-| Lanterne on/off | bouton | F |
+| Lanterne on/off | bouton 灯 | F |
 | Interagir (allumer) | bouton contextuel, maintenu | E maintenu |
+| Vision spirituelle 霊 | bouton maintenu | R maintenu |
+| Ofuda 札 (lancer ou kekkai) | bouton | G |
+| Kitsunebi 狐 | bouton | V |
+
+### 3.1 Mains à la première personne et pouvoirs
+
+- Deux mains réalistes rendues dans l'espace caméra : maillage de main open source (WebXR generic-hand, MIT) subdivisé dans Blender (14k triangles), avec 25 os et des chaînes de doigts reconstruites. Les poses sont décrites par 20 paramètres (3 flexions par doigt, écartements, opposition du pouce) et pilotées par des ressorts amortis critiques, jamais par des interpolations raides.
+- Peau sans texture : masques par sommet (ongles, jointures, plis, paume, zones fines), pores et plis en bump, diffusion qui déborde du terminateur (le rouge va le plus loin), translucidité à contre-jour, lumière de la lanterne compressée et spéculaire rasant plafonné pour éviter l'effet néon. Sceau 霊 et veines qui s'illuminent sur le dos de la main quand on utilise le 霊力.
+- Main gauche : poing refermé sur le bâton de la lanterne (canal du poing calculé à partir des os). Main droite : elle fait les pouvoirs. Manche de kimono indigo (kasuri) qui pend.
+- Couches d'animation : balancement de marche, respiration, retard sur les rotations de caméra, tremblement de peur. Poses contextuelles : sprint, accroupi, 霊視 (mudra kenin), interaction, main levée devant le visage quand on retient son souffle, bras levé en protection pendant une prise.
+- Pouvoirs, chacun piloté par un geste dont les événements se déclenchent au bon moment de l'animation :
+  - 札 lancé : la main tire l'ofuda entre index et majeur, l'arme puis le lance (le vol part du bout des doigts) ; il scelle l'Errant.
+  - 札 kekkai : si l'Errant rôde à moins de 26 m sans être visé, la main plaque l'ofuda au sol et trace un cercle de protection de 15 s (anneaux, pentagramme de Seimei, voile qui monte). L'Errant tourne autour, frappe la barrière puis renonce.
+  - 狐 kitsunebi : une flamme bleue naît dans la paume (40 % de jauge), la main la lance en cloche. Elle flotte 16 s et attire l'Errant, qui va l'éteindre : c'est un leurre.
+- Sons synthétisés pour chaque geste (lever, lancer, frapper le sol), l'apparition, le vol, la boucle et l'extinction du kitsunebi, ainsi que la pose, le bourdon, les impacts et la rupture du kekkai.
 
 Retour haptique (vibration) : battement de cœur quand il est proche, prise, allumage réussi.
 

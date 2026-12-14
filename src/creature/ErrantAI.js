@@ -153,7 +153,17 @@ export class ErrantAI {
     // fire repels it: a lit tōrō keeps a 9 m circle
     let nearFire = null;
     for (const f of lit) if (Math.hypot(f.x - this.pos.x, f.z - this.pos.z) < 9) nearFire = f;
-    const playerSafe = lit.some(f => Math.hypot(f.x - pp.x, f.z - pp.z) < 6);
+    const W = this.ward;
+    const warded = !!W && Math.hypot(W.pos.x - pp.x, W.pos.z - pp.z) < W.r;
+    const playerSafe = warded || lit.some(f => Math.hypot(f.x - pp.x, f.z - pp.z) < 6);
+    // a fox-fire in reach draws it away (not while it sees you)
+    if (this.lure && !this.seen && ['wander', 'search', 'investigate', 'stalk', 'chase'].includes(this.state) && (!this.hunt || player.hidden) &&
+        Math.hypot(this.lure.x - this.pos.x, this.lure.z - this.pos.z) < 55) {
+      this.lastKnown.copy(this.lure);
+      this.awareness = Math.max(this.awareness, 0.45);
+      if (this.state !== 'investigate') { this.setState('investigate'); }
+      this._lured = true;
+    }
 
     let speed = 0, mode = 'idle', look = null;
     const S = this.state;
@@ -187,7 +197,11 @@ export class ErrantAI {
         const d = this.followPath(this.lastKnown, speed, dt, 1.2);
         look = this.lastKnown.clone().setY(this.lastKnown.y + 1.2);
         if (this.seen && this.awareness > 0.4) this.spotted(game);
-        else if (d < 2.5 || this.stateT > 20) this.setState('search');
+        else if (this._lured && this.lure && d < 2.2) {
+          game.powers?.eatFox();                 // it snuffs the flame, then sniffs around it
+          this._lured = false; this.setState('search');
+        }
+        else if (d < 2.5 || this.stateT > 20) { this._lured = false; this.setState('search'); }
         break;
       }
       case 'search': {
@@ -225,10 +239,23 @@ export class ErrantAI {
         // first contact is escapable (sprint 4.7 m/s); every tōrō lit makes it faster
         speed = 3.8 + this.aggression * 1.3;
         if (dist > 20 && this.aggression > 0) speed += 0.6;
-        const target = this.seen ? pp : this.lastKnown;
+        let target = this.seen ? pp : this.lastKnown;
+        if (warded && dist < W.r + 6) {
+          // it cannot reach you: it paces around the circle, presses on it, then gives up with a scream
+          const a0 = Math.atan2(this.pos.z - W.pos.z, this.pos.x - W.pos.x) + (this._prowlDir || (this._prowlDir = Math.random() < 0.5 ? -1 : 1)) * 0.6;
+          target = V(W.pos.x + Math.cos(a0) * (W.r + 0.3), pp.y, W.pos.z + Math.sin(a0) * (W.r + 0.3));
+          speed = Math.min(speed, 2.2);
+          this._wardPress = (this._wardPress || 0) + dt;
+          if (this._wardPress > 4.5) {
+            this._wardPress = 0; this._prowlDir = 0; this._recoilFrom = W.pos.clone();
+            this.audio?.errantScream?.(this.rig.chestWorld(V()));
+            this.setState('recoil');
+            break;
+          }
+        } else this._wardPress = 0;
         this.followPath(target, speed, dt, 0.35);
         if (dist < 1.7 && !playerSafe) { this.setState('attack'); game.onCaught(); }
-        if (playerSafe && dist < 14) this.setState('recoil');
+        if (playerSafe && !warded && dist < 14) this.setState('recoil');
         if (!this.seen && this.awareness < 0.55 && this.stateT > 4) this.setState('investigate');
         // before the first flame it only tests the player: it breaks off after a while
         if (this.aggression === 0 && !this.hunt && this.stateT > 11 && dist > 5) { this.awareness = 0.5; this.setState('search'); }
@@ -289,6 +316,21 @@ export class ErrantAI {
       }
     }
     if (nearFire && !['attack', 'banished', 'recoil', 'dormant', 'sealed', 'apparition', 'vanish'].includes(S)) this.setState('recoil');
+    // the ward: it cannot step inside the circle
+    if (W && !['banished', 'apparition', 'vanish', 'dormant'].includes(this.state)) {
+      const dx = this.pos.x - W.pos.x, dz = this.pos.z - W.pos.z, d = Math.hypot(dx, dz), R = W.r + 0.45;
+      if (d < R) {
+        const k = d > 1e-3 ? R / d : 1;
+        this.pos.x = W.pos.x + (d > 1e-3 ? dx : 1) * k; this.pos.z = W.pos.z + (d > 1e-3 ? dz : 0) * k;
+        this.pos.y = this.world.terrain.heightAt(this.pos.x, this.pos.z);
+        this._wardHitT = (this._wardHitT || 0) - dt;
+        if (this._wardHitT <= 0) {
+          this._wardHitT = 0.45;
+          const at = V(W.pos.x + dx / Math.max(d, 1e-3) * W.r, this.pos.y + 1.2, W.pos.z + dz / Math.max(d, 1e-3) * W.r);
+          game.powers?.wardHit(at);
+        }
+      }
+    }
     this.mode = mode;
     this.lookTarget = look;
 

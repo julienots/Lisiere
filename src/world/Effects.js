@@ -103,7 +103,7 @@ void main(){ vec3 p = position;
 // --------------------------------------------------------------- ground mist: soft sheets around the camera
 // --------------------------------------------------------------- embers for the tōrō and the jumpscare
 export class Embers {
-  constructor(max = 120) {
+  constructor(max = 120, color = [1.0, 0.45, 0.1]) {
     this.max = max;
     this.pos = new Float32Array(max * 3); this.vel = new Float32Array(max * 3); this.life = new Float32Array(max);
     const g = new THREE.BufferGeometry();
@@ -112,7 +112,7 @@ export class Embers {
     this.points = new THREE.Points(g, new THREE.ShaderMaterial({
       uniforms: { uPix: { value: 1 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
       vertexShader: `uniform float uPix; attribute float aLife; varying float vL; void main(){ vL = aLife; vec4 mv = modelViewMatrix * vec4(position,1.0); gl_PointSize = uPix * 9.0 / -mv.z * step(0.001, aLife); gl_Position = projectionMatrix * mv; }`,
-      fragmentShader: `varying float vL; void main(){ float d = length(gl_PointCoord-0.5); float a = smoothstep(0.5,0.0,d) * clamp(vL,0.0,1.0); gl_FragColor = vec4(vec3(1.0,0.45,0.1)*a*3.0, a); }`,
+      fragmentShader: `varying float vL; void main(){ float d = length(gl_PointCoord-0.5); float a = smoothstep(0.5,0.0,d) * clamp(vL,0.0,1.0); gl_FragColor = vec4(vec3(${color.map(c => c.toFixed(3)).join(',')})*a*3.0, a); }`,
     }));
     this.points.frustumCulled = false;
     this.i = 0;

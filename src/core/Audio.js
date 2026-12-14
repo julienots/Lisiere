@@ -68,6 +68,10 @@ export class AudioEngine {
     this._ignite = null;
     this._ticker = null;
     this._onVis = null;
+    this._pv = new THREE.Vector3(); // scratch position for the power sounds (accepts any {x,y,z})
+    this._kb = null; // kitsunebi (fox-fire) loop
+    this._kkHum = null; // kekkai (ward) drone
+    this._kkHitLast = -1;
   }
 
   // ------------------------------------------------------------------ lifecycle
@@ -166,6 +170,7 @@ export class AudioEngine {
     if (this._layers) for (const k in this._layers) { const L = this._layers[k].on; if (L) for (const o of L.srcs) { try { o.stop(); } catch (e) { /* */ } } }
     if (this._ignite) this.igniteProgress(-1);
     this._sightTeardown(true); this._gutTeardown(true);
+    this._kb = null; this._kkHum = null;
     for (const l of this._lanterns.values()) { try { l.src.stop(); } catch (e) { /* */ } }
     this._lanterns.clear();
     if (this.ctx && !this._offline && this.ctx.state !== 'closed') this.ctx.close().catch(() => {});
@@ -1079,6 +1084,8 @@ export class AudioEngine {
       this._set(this.ebAir.frequency, this._airCut(this._lp.distanceTo(this._ep)), 0.2);
     }
     this._syncLanterns(S.litLanterns);
+    // ward drone left running by a caller that stopped calling kekkaiHum()
+    if (this._kkHum && this.ctx.currentTime - this._kkHum.call > 1.5) this._kkHumStop(0.4);
     if (this._ok()) this._schedule();
   }
 
@@ -1149,6 +1156,7 @@ export class AudioEngine {
     this._schedAmbient(now);
     this._schedSight(now, ahead);
     this._schedGutter(now, ahead);
+    this._schedKitsune(now, ahead);
   }
 
   // ------------------------------------------------------------------ player foley
@@ -1966,6 +1974,321 @@ export class AudioEngine {
       } else { G.puff.gain.setTargetAtTime(0, t, 0.05); G.flut.gain.setTargetAtTime(0, t, 0.05); }
       this._gutNext = t + rand(0.09, 0.45) / (0.35 + k);
     }
+  }
+
+  // ------------------------------------------------------------------ hand gestures / kitsunebi / kekkai
+  static GLASS = [[1, 0.6, 0.8, 2.1], [2.32, 0.35, 0.55, 0], [4.25, 0.18, 0.3, 0], [6.8, 0.07, 0.18, 0]];
+  static GLASS_LO = [[1, 0.6, 0.8, 0], [2.32, 0.35, 0.55, 0], [4.25, 0.18, 0.3, 0]];
+  // kane (temple bowl bell): sub hum tone, strike tone, inharmonic upper modes; decays fit a 2.5 s cast
+  static KANE = [[0.5, 0.35, 2.4, 0.4], [1, 0.9, 2.3, 0.8], [2.76, 0.45, 1.6, 0], [5.4, 0.2, 1.0, 0], [8.93, 0.08, 0.5, 0]];
+  static KANE_LO = [[0.5, 0.35, 2.4, 0], [1, 0.9, 2.3, 0], [2.76, 0.45, 1.6, 0], [5.4, 0.2, 1.0, 0]];
+  // struck ward: tritone partials with fast beating
+  static BELL_DISS = [[1, 0.7, 0.85, 5.5], [1.414, 0.55, 0.7, 0], [2.13, 0.35, 0.5, 7.3], [3.73, 0.18, 0.3, 0]];
+  static BELL_DISS_LO = [[1, 0.7, 0.85, 0], [1.414, 0.55, 0.7, 0], [2.13, 0.35, 0.5, 0]];
+
+  /** Any {x,y,z} -> shared scratch Vector3 (only read during voice creation), or null. */
+  _v3(p) { return vecOk(p) ? this._pv.set(p.x, p.y, p.z) : null; }
+
+  /**
+   * The player's own hand: kimono sleeve + skin. kind: 'raise' (slow, 0.35 s), 'flick' (0.15 s snap),
+   * 'slam' (palm slapping a paper talisman onto the ground). Quiet, centered.
+   */
+  handGesture(kind = 'raise') {
+    const k = kind === 'flick' || kind === 'slam' ? kind : 'raise';
+    const v = this._voice(2, k === 'slam' ? 0.7 : 0.5, { verb: k === 'slam' ? 0.06 : 0.03, gain: 0.8 });
+    if (!v) return;
+    const t = v.t0;
+    if (k === 'raise') {
+      // silk swell brightening as the arm lifts, fibre grain, low skin brush
+      this._burst(v, t, { type: 'bandpass', f: 700, f2: 1900, Q: 0.9, a: 0.16, hold: 0.04, rel: 0.17, amp: 0.07, buf: this.pink });
+      this._bufThrough(v, this._ct('gestRaise', 0.36, () => grainEvents(16, 0.32, { amp: 0.3, noise: [0.002, 0.006], shape: 1 })), t, [['bandpass', 2600, 0.7], ['lowpass', 6000, 0.7]], 0.05);
+      this._burst(v, t + 0.03, { type: 'lowpass', f: 520, Q: 0.6, a: 0.12, rel: 0.2, amp: 0.05, buf: this.pink });
+    } else if (k === 'flick') {
+      this._burst(v, t, { type: 'bandpass', f: 1100, f2: 3400, Q: 1.0, a: 0.035, rel: 0.1, amp: 0.1, buf: this.pink });
+      this._bufThrough(v, this._ct('gestFlick', 0.16, () => grainEvents(10, 0.1, { amp: 0.4, noise: [0.001, 0.003], shape: 1.3 })), t, [['bandpass', 3200, 0.8]], 0.06);
+      this._burst(v, t + 0.07, { type: 'bandpass', f: 2200, Q: 1.2, a: 0.004, rel: 0.035, amp: 0.05 }); // hem snapping taut
+      this._burst(v, t, { type: 'lowpass', f: 700, Q: 0.6, a: 0.03, rel: 0.08, amp: 0.04, buf: this.pink });
+    } else {
+      // arm swinging down, then the palm slapping the paper flat on the earth
+      this._burst(v, t, { type: 'bandpass', f: 1600, f2: 800, Q: 0.9, a: 0.06, rel: 0.1, amp: 0.08, buf: this.pink });
+      const ts = t + 0.11;
+      this._bufThrough(v, this._ct('gestSlap', 0.1, () => [
+        { t: 0, amp: 0.8, noise: 0.003, rings: [[rand(900, 1200), 0.18, 0.006]] },
+        { t: rand(0.004, 0.008), amp: 0.35, noise: 0.004 },
+      ]), ts, [['bandpass', 1500, 0.6], ['lowpass', 4500, 0.7]], 0.16);
+      this._thump(v, ts, 120, 52, 0.14, 0.18);
+      this._burst(v, ts, { type: 'lowpass', f: 380, Q: 0.7, a: 0.003, rel: 0.14, amp: 0.16, buf: this.brown });
+      // paper edges settling, a little grit
+      this._bufThrough(v, this._ct('gestSettle', 0.3, () => grainEvents(9, 0.22, { amp: 0.3, noise: [0.0008, 0.003], t0: 0.02 })), ts, [['highpass', 2200, 0.7], ['lowpass', 7000, 0.7]], 0.05);
+    }
+  }
+
+  /** Blue fox-fire blooming in the palm: inhaled swell, soft "fwoomp", airy breath, cold crackle, glass chimes. Centered. */
+  kitsunebiSummon() {
+    const v = this._voice(4, 1.3, { verb: 0.25, gain: 0.9 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx, lo = this._quality === 'low';
+    this._burst(v, t, { type: 'bandpass', f: 380, f2: 1500, Q: 1.0, a: 0.2, rel: 0.12, amp: 0.16, buf: this.pink });
+    const ti = t + 0.18;
+    this._burst(v, ti, { type: 'lowpass', f: 220, f2: 900, Q: 0.8, a: 0.05, hold: 0.05, rel: 0.45, amp: 0.4, buf: this.brown });
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(62, ti); o.frequency.exponentialRampToValueAtTime(118, ti + 0.25);
+    const og = this._n(v, this._g(0)); this._env(og.gain, ti, 0.04, 0.12, 0.05, 0.3);
+    o.connect(og); og.connect(v.out); this._src(v, o, ti, ti + 0.45);
+    this._burst(v, ti, { type: 'highpass', f: 3800, Q: 0.6, a: 0.12, hold: 0.12, rel: 0.4, amp: 0.035 });
+    this._bufThrough(v, this._ct('kbCrackle', 0.7, () => grainEvents(12, 0.6, { amp: 0.5, noise: [0.0004, 0.0012], rings: [3200, 6400, 0.6, 0.004], shape: 1.4 })), ti + 0.02, [['highpass', 2400, 0.7]], 0.09);
+    const f = rand(1480, 1620);
+    this._bell(v, ti + 0.06, f, 0.045, lo ? AudioEngine.GLASS_LO : AudioEngine.GLASS);
+    if (!lo) this._bell(v, ti + 0.17, f * 1.5, 0.028, AudioEngine.GLASS);
+  }
+
+  /** The flame tossed away: whoosh + receding flutter, lowpass sweeping down (moving away). */
+  kitsunebiThrow() {
+    const v = this._voice(3, 0.8, { verb: 0.12, gain: 0.9 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx, D = 0.6;
+    const lp = this._n(v, this._f('lowpass', 9000, 0.6)); lp.connect(v.out);
+    lp.frequency.setValueAtTime(9000, t); lp.frequency.exponentialRampToValueAtTime(650, t + D);
+    this._burst(v, t, { type: 'bandpass', f: 2000, f2: 520, Q: 1.1, a: 0.06, hold: 0.04, rel: 0.45, amp: 0.3, buf: this.pink, dest: lp });
+    this._burst(v, t + 0.01, { type: 'highpass', f: 4000, Q: 0.6, a: 0.04, rel: 0.25, amp: 0.05, dest: lp });
+    const fire = ctx.createBufferSource(); fire.buffer = this.fireBuf; fire.loop = true; fire.playbackRate.value = 1.3;
+    const fh = this._n(v, this._f('highpass', 900, 0.7)), fg = this._n(v, this._g(0));
+    this._env(fg.gain, t, 0.03, 0.14, 0.05, 0.42);
+    fire.connect(fh); fh.connect(fg); fg.connect(lp);
+    this._src(v, fire, t, t + D + 0.05);
+  }
+
+  /** Distance gate of the floating flame: full to ~11 m, gone by ~17 m. */
+  _kbDist(d) { return 1 - smooth(11, 17, d); }
+
+  /** Start the floating fox-fire presence at pos (fade in 0.3 s). Replaces a running one cleanly. */
+  kitsunebiLoop(pos) {
+    if (!this._ok()) return;
+    const P = this._v3(pos);
+    if (!P) return;
+    if (this._kb) this._kbStop(0.3);
+    const v = this._voice(5, 3600, { pos: P, ref: 2, rolloff: 1.3, verb: 0.2 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx;
+    // _voice with pos: nodes = [out, air lowpass, panner, verb send]
+    const K = { v, lp: v.nodes[1], pan: v.nodes[2], pos: new THREE.Vector3().copy(P), next: t, tickNext: t + rand(0.6, 2), tickFree: 0, gustEnd: 0 };
+    v.out.gain.setValueAtTime(0, t); v.out.gain.linearRampToValueAtTime(1, t + 0.3);
+    K.dg = this._n(v, this._g(this._kbDist(P.distanceTo(this._lp)))); K.dg.connect(v.out);
+    // breathy flicker: pink band, amplitude stepped with setTarget only (always continuous)
+    const pk = this._noise(v, t, 3600, this.pink);
+    K.bp = this._n(v, this._f('bandpass', 1000, 0.7)); K.flick = this._n(v, this._g(0));
+    pk.connect(K.bp); K.bp.connect(K.flick); K.flick.connect(K.dg);
+    // soft low breath of the flame (gusts)
+    const br = this._noise(v, t, 3600, this.brown);
+    const bl = this._n(v, this._f('lowpass', 340, 0.7)); K.gust = this._n(v, this._g(0));
+    br.connect(bl); bl.connect(K.gust); K.gust.connect(K.dg);
+    // tiny glass ticks: two inharmonic sines, exactly silent between pings (no per-tick nodes)
+    K.tg = this._n(v, this._g(0)); K.tg.connect(K.dg);
+    K.o1 = ctx.createOscillator(); K.o2 = ctx.createOscillator();
+    K.o1.frequency.value = 5000; K.o2.frequency.value = 7550;
+    const g2 = this._n(v, this._g(0.4)); K.o1.connect(K.tg); K.o2.connect(g2); g2.connect(K.tg);
+    this._src(v, K.o1, t, t + 3600); this._src(v, K.o2, t, t + 3600);
+    K.flick.gain.setTargetAtTime(0.1, t, 0.1); K.gust.gain.setTargetAtTime(0.05, t, 0.2);
+    this._kb = K;
+  }
+
+  /** Per-frame position of the floating flame (no allocation). */
+  kitsunebiLoopPos(pos) {
+    const K = this._kb;
+    if (!K || !this._ok() || !vecOk(pos)) return;
+    if (K.v.freed || K.v.killed) { this._kbForget(K); this._kb = null; return; }
+    K.pos.set(pos.x, pos.y, pos.z);
+    this._setPos(K.pan, K.pos);
+    const d = K.pos.distanceTo(this._lp);
+    this._set(K.lp.frequency, this._airCut(d), 0.1);
+    this._set(K.dg.gain, this._kbDist(d), 0.1);
+  }
+
+  /** Fade the floating flame out over 0.4 s and free it. */
+  kitsunebiLoopStop() { if (this._kb) this._kbStop(0.4); }
+
+  _kbForget(K) { this._last.delete(K.lp.frequency); this._last.delete(K.dg.gain); }
+  _kbStop(fade) {
+    const K = this._kb; if (!K) return;
+    this._kb = null;
+    this._kbForget(K);
+    if (this._built && !this._disposed && !K.v.freed) this._kill(K.v, fade);
+  }
+
+  _schedKitsune(now, ahead) {
+    const K = this._kb; if (!K) return;
+    if (K.v.freed || K.v.killed) { this._kbForget(K); this._kb = null; return; }
+    const t0 = now + this._lead;
+    if (K.next < t0) K.next = t0;
+    while (K.next < ahead) {
+      const tt = K.next;
+      const gusting = tt < K.gustEnd;
+      if (!gusting && Math.random() < 0.04) { // slow gust: the flame swells and leans
+        const gd = rand(0.5, 1.4); K.gustEnd = tt + gd;
+        K.gust.gain.setTargetAtTime(rand(0.22, 0.38), tt, gd * 0.25);
+        K.gust.gain.setTargetAtTime(0.05, tt + gd * 0.6, gd * 0.35);
+      }
+      K.flick.gain.setTargetAtTime(0.1 * (gusting ? 1.6 : 1) * rand(0.4, 1), tt, rand(0.02, 0.05));
+      K.bp.frequency.setTargetAtTime(rand(650, 1500) * (gusting ? 0.8 : 1), tt, 0.06);
+      if (tt >= K.tickNext && tt >= K.tickFree) {
+        // frequency changes only while the tick gain is exactly 0
+        const f = rand(4200, 6400), pk = rand(0.012, 0.03), te = tt + rand(0.12, 0.2);
+        K.o1.frequency.setValueAtTime(f, tt); K.o2.frequency.setValueAtTime(f * 1.51, tt);
+        K.tg.gain.setValueAtTime(0, tt); K.tg.gain.linearRampToValueAtTime(pk, tt + 0.002);
+        this._decay(K.tg.gain, tt + 0.002, pk, 0.025, te);
+        K.tickFree = te + 0.01; K.tickNext = tt + rand(1.2, 4.5);
+      }
+      K.next = tt + rand(0.05, 0.14);
+    }
+  }
+
+  /** The flame snuffed / eaten at pos: soft pop + hiss + falling glass sparkle. */
+  kitsunebiDie(pos) {
+    const P = this._v3(pos);
+    const v = this._voice(4, 1.0, P ? { pos: P, ref: 3, rolloff: 1, verb: 0.35 } : { verb: 0.35 });
+    if (!v) return;
+    const t = v.t0;
+    this._thump(v, t, 380, 110, 0.07, 0.2);
+    this._burst(v, t, { type: 'bandpass', f: 1600, Q: 0.8, a: 0.0015, rel: 0.035, amp: 0.26, buf: this.pink });
+    this._burst(v, t, { type: 'lowpass', f: 600, Q: 0.7, a: 0.002, rel: 0.12, amp: 0.2, buf: this.brown });
+    this._burst(v, t + 0.01, { type: 'bandpass', f: 5200, f2: 2400, Q: 0.9, a: 0.012, hold: 0.06, rel: 0.4, amp: 0.1 });
+    this._bufThrough(v, this._ct('kbSparkle', 0.8, () => {
+      const ev = [], n = 11;
+      for (let i = 0; i < n; i++) {
+        const x = i / (n - 1);
+        ev.push({ t: 0.03 + 0.55 * Math.pow(x, 1.3) + rand(0, 0.015), amp: (1 - 0.7 * x) * rand(0.5, 1), noise: 0.0003, rings: [[5600 * Math.pow(0.4, x) * rand(0.92, 1.08), 0.8, rand(0.01, 0.025)]] });
+      }
+      return ev;
+    }), t, [['highpass', 1500, 0.7]], 0.08);
+  }
+
+  /** Ward circle traced on the ground: kane bell + rising shimmer of light + low hum fading in (~2.5 s). */
+  kekkaiCast(pos) {
+    const P = this._v3(pos);
+    const v = this._voice(5, 2.8, P ? { pos: P, ref: 4, rolloff: 0.8, verb: 0.55 } : { verb: 0.55 });
+    if (!v) return;
+    const t = v.t0, ctx = this.ctx, lo = this._quality === 'low', D = 2.5;
+    this._thump(v, t, 150, 90, 0.08, 0.12); // felt mallet
+    const f = rand(176, 190);
+    this._bell(v, t + 0.004, f, 0.2, lo ? AudioEngine.KANE_LO : AudioEngine.KANE);
+    // rising shimmer: air band sweeping up + an open 4:5:6 chord of sines gliding up a fifth
+    this._burst(v, t + 0.15, { type: 'bandpass', f: 1800, f2: 7000, Q: 1.4, a: 1.1, rel: 0.9, amp: 0.05, buf: this.pink });
+    const sh = this._n(v, this._g(0)); sh.connect(v.out);
+    sh.gain.setValueAtTime(0, t + 0.1); sh.gain.linearRampToValueAtTime(0.022, t + 1.2); this._decay(sh.gain, t + 1.2, 0.022, 0.25, t + D);
+    for (const [r, dt] of lo ? [[8, 0]] : [[8, -6], [10, 5], [12, 0]]) {
+      const o = ctx.createOscillator(); o.detune.value = dt;
+      o.frequency.setValueAtTime(f * r, t + 0.1); o.frequency.exponentialRampToValueAtTime(f * r * 1.5, t + D);
+      o.connect(sh); this._src(v, o, t + 0.1, t + D + 0.02);
+    }
+    // low hum fading in (kekkaiHum carries the sustained drone)
+    const hl = this._n(v, this._f('lowpass', 420, 0.7)), hg = this._n(v, this._g(0)); hl.connect(hg); hg.connect(v.out);
+    hg.gain.setValueAtTime(0, t); hg.gain.linearRampToValueAtTime(0.11, t + 1.3); hg.gain.setValueAtTime(0.11, t + 1.7);
+    this._decay(hg.gain, t + 1.7, 0.11, 0.18, t + D);
+    for (const [r, a] of lo ? [[0.5, 1], [1, 0.35]] : [[0.5, 1], [0.503, 0.7], [1, 0.35]]) {
+      const o = ctx.createOscillator(); o.frequency.value = f * r;
+      const og = this._n(v, this._g(a)); o.connect(og); og.connect(hl);
+      this._src(v, o, t, t + D + 0.02);
+    }
+  }
+
+  /** Active ward drone, called every frame with its strength 0..1 (0 = off). Created lazily, freed after ~1.2 s at 0. */
+  kekkaiHum(level) {
+    if (!this._ok()) return;
+    const L = c01(level, 0), now = this.ctx.currentTime;
+    let H = this._kkHum;
+    if (H && (H.v.freed || H.v.killed)) { this._last.delete(H.lvl.gain); H = this._kkHum = null; }
+    if (L <= 0.001) {
+      if (!H) return;
+      H.call = now;
+      this._set(H.lvl.gain, 0, 0.3);
+      if (now - H.active > 1.2) this._kkHumStop(0.2);
+      return;
+    }
+    if (!H) H = this._kkHumBuild();
+    if (!H) return;
+    H.call = now; H.active = now;
+    this._set(H.lvl.gain, 0.1 * L, 0.3);
+  }
+
+  _kkHumBuild() {
+    const v = this._voice(5, 3600, { verb: 0.15 });
+    if (!v) return null;
+    const t = v.t0, ctx = this.ctx, lo = this._quality === 'low';
+    const H = { v, call: 0, active: 0 };
+    v.out.gain.setValueAtTime(0, t); v.out.gain.linearRampToValueAtTime(1, t + 0.05);
+    H.lvl = this._n(v, this._g(0)); H.lvl.connect(v.out);
+    const lp = this._n(v, this._f('lowpass', 520, 0.7)); lp.connect(H.lvl);
+    // slow breathing: 0.72 +- 0.28 at ~0.13 Hz
+    const br = this._n(v, this._g(0.72)); br.connect(lp);
+    const lfo = ctx.createOscillator(); lfo.frequency.value = rand(0.11, 0.15);
+    const lg = this._n(v, this._g(0.28)); lfo.connect(lg); lg.connect(br.gain);
+    this._src(v, lfo, t, t + 3600);
+    const tones = lo ? [[55, 1, 'sine'], [110.3, 0.35, 'sine'], [165, 0.1, 'triangle']]
+      : [[55, 0.8, 'sine'], [55.37, 0.6, 'sine'], [110.3, 0.35, 'sine'], [165.2, 0.1, 'triangle']];
+    for (const [f, a, type] of tones) {
+      const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+      const g = this._n(v, this._g(a)); o.connect(g); g.connect(br);
+      this._src(v, o, t, t + 3600);
+    }
+    // air breathing through the ward
+    const nz = this._noise(v, t, 3600, this.pink);
+    const nl = this._n(v, this._f('bandpass', 300, 0.7)), ng = this._n(v, this._g(0.5));
+    nz.connect(nl); nl.connect(ng); ng.connect(br);
+    this._kkHum = H;
+    return H;
+  }
+
+  _kkHumStop(fade) {
+    const H = this._kkHum; if (!H) return;
+    this._kkHum = null;
+    this._last.delete(H.lvl.gain);
+    if (this._built && !this._disposed && !H.v.freed) this._kill(H.v, fade);
+  }
+
+  /** Creature colliding with the ward: electric crack + sizzle + dissonant bell. Rate-limited to one per 0.35 s. */
+  kekkaiHit(pos) {
+    if (!this._ok()) return;
+    const now = this.ctx.currentTime;
+    if (now - this._kkHitLast < 0.35) return;
+    const P = this._v3(pos);
+    const v = this._voice(4, 1.1, P ? { pos: P, ref: 4, rolloff: 0.9, verb: 0.4 } : { verb: 0.4 });
+    if (!v) return;
+    this._kkHitLast = now;
+    const t = v.t0, ctx = this.ctx;
+    this._burst(v, t, { type: 'bandpass', f: 3000, Q: 0.6, a: 0.004, rel: 0.06, amp: 0.3 });
+    this._thump(v, t, 260, 70, 0.1, 0.22);
+    this._bufThrough(v, this._ct('kkSizzle', 0.55, () => grainEvents(55, 0.5, { amp: 0.6, noise: [0.0006, 0.0016], rings: [2400, 4800, 0.3, 0.003], shape: 1.8 })), t, [['highpass', 1300, 0.7], ['lowpass', 4600, 0.6]], 0.17);
+    // electric buzz: saturated (band-limited) saw through a resonant band, fast decay
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(rand(110, 124), t); o.frequency.exponentialRampToValueAtTime(rand(80, 90), t + 0.4);
+    const pre = this._n(v, this._g(0.5)), shp = this._shaper(v), bp = this._n(v, this._f('bandpass', 2200, 1.4)), bg = this._n(v, this._g(0));
+    o.connect(pre); pre.connect(shp); shp.connect(bp); bp.connect(bg); bg.connect(v.out);
+    this._env(bg.gain, t, 0.003, 0.12, 0.04, 0.35);
+    this._src(v, o, t, t + 0.45);
+    this._bell(v, t + 0.005, rand(610, 660), 0.06, this._quality === 'low' ? AudioEngine.BELL_DISS_LO : AudioEngine.BELL_DISS);
+  }
+
+  /** The ward ends: glass dissolving, air rushing out, falling bell tones (~1.5 s). Also releases the drone. */
+  kekkaiBreak() {
+    if (!this._ok()) return;
+    if (this._kkHum) this._kkHumStop(0.5);
+    const v = this._voice(5, 1.8, { verb: 0.55 });
+    if (!v) return;
+    const t = v.t0, lo = this._quality === 'low';
+    this._bufThrough(v, this._ct('kkShatter', 1.2, () => {
+      const ev = [], n = 40;
+      for (let i = 0; i < n; i++) {
+        const x = Math.pow(Math.random(), 1.8);
+        ev.push({ t: x * 1.0, amp: (1 - 0.75 * x) * rand(0.3, 1), noise: rand(0.0003, 0.001), rings: [[rand(3000, 8500), 0.7, rand(0.006, 0.02)]] });
+      }
+      return ev;
+    }), t, [['highpass', 2000, 0.7]], 0.12);
+    this._burst(v, t, { type: 'highpass', f: 6000, f2: 1800, Q: 0.6, a: 0.02, hold: 0.1, rel: 1.0, amp: 0.045 });
+    this._burst(v, t, { type: 'bandpass', f: 2400, f2: 420, Q: 0.9, a: 0.04, hold: 0.05, rel: 0.9, amp: 0.12, buf: this.pink });
+    // falling bell tones (In scale on A, descending)
+    [1760, 1396.91, 1174.66, 880].forEach((f, i) => {
+      if (lo && i === 2) return;
+      this._bell(v, t + 0.04 + i * 0.24 + rand(0, 0.03), f * rand(0.995, 1.005), 0.05 * (1 - i * 0.15), lo ? AudioEngine.GLASS_LO : AudioEngine.GLASS);
+    });
   }
 
   // ------------------------------------------------------------------ breath hold

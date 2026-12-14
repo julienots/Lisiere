@@ -21,7 +21,8 @@ Android 6.0 minimum (API 23), WebGL 2 requis.
 | 灯 | F | Lanterne allumée / éteinte |
 | Allumer (maintenir) | E (maintenir) | Rallumer un tōrō |
 | 霊 (maintenir) | R (maintenir) | Vision spirituelle : l'Errant en rouge à travers la brume (jauge, il sent ton regard) |
-| 札 | G | Lancer un ofuda : scelle l'Errant quelques secondes s'il est devant toi à moins de 10 m |
+| 札 | G | Ofuda. Errant devant toi à moins de 10 m : la main droite le lance et le scelle quelques secondes. Sinon, s'il rôde à moins de 26 m : la main frappe le sol et trace un kekkai (cercle de protection de 15 s qu'il ne peut pas franchir) |
+| 狐 | V | Kitsunebi : une flamme bleue naît dans la paume (coûte 40 % de jauge 霊), la main la lance. L'Errant va la chercher et l'éteindre, ce qui sert de leurre |
 | Retenir (maintenir) | E (maintenir) | Caché dans les herbes, retenir son souffle quand il passe tout près |
 | ❚❚ | Échap / P | Pause |
 
@@ -52,7 +53,7 @@ cp app/build/outputs/apk/debug/app-debug.apk ../release/Lisiere.apk
 - `src/core` rendu (post-process, brume au sol animée + brume volumétrique), entrées, audio synthétisé
 - `src/world` terrain, végétation, herbe dense GPU qui se couche sous les pas (Grass.js), props, ciel, navigation
 - `src/creature` modèle, rig procédural et IA de l'Errant
-- `src/player` contrôleur à la première personne et lanterne
+- `src/player` contrôleur à la première personne, lanterne, mains réalistes animées (Hands.js : main gauche sur le bâton, main droite qui fait les pouvoirs)
 - `src/game` boucle de jeu, cinématiques, fin
 - `tools` optimisation du GLB, tests
 - `docs/CAHIER_DES_CHARGES.md` spécification complète

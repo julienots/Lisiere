@@ -59,6 +59,7 @@ export class UI {
     hold($('btn-pause'), 'pause');
     hold($('btn-sight'), 'sight');
     hold($('btn-ofuda'), 'ofuda');
+    hold($('btn-fox'), 'fox');
   }
 
   show(name) {
@@ -100,6 +101,8 @@ export class UI {
       $('btn-sight').classList.toggle('empty', pw.sight < 0.12 && !pw.sightOn);
       $('pw-sight-bar').style.transform = `scaleX(${pw.sight})`;
       $('pw-sight').classList.toggle('on', pw.sightOn);
+      $('btn-fox').classList.toggle('empty', !pw.fox);
+      $('pw-fox').classList.toggle('empty', !pw.fox);
     }
     if (pw.charges !== this._pwC) {
       this._pwC = pw.charges;
