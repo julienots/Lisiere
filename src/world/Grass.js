@@ -105,7 +105,7 @@ export class Grass {
     return tex;
   }
 
-  // R: density, G: height (0..1 -> 0..1.25 m), B: dryness, A: unused
+  // R: density, G: height (0..1 -> 0..1.8 m), B: dryness, A: unused
   _densityTexture(T) {
     const S = Math.round((MAP_HALF * 2) / MAP_RES);
     const data = new Uint8Array(S * S * 4);
@@ -117,21 +117,21 @@ export class Grass {
         const n1 = vnoise(x * 0.11, z * 0.11), n2 = vnoise(x * 0.37 + 5, z * 0.37 - 3);
         // short forest floor, patchy
         let dens = smooth(0.2, 0.62, n1 * 0.7 + n2 * 0.3) * 0.4 + 0.6;
-        let h = 0.24 + 0.24 * n2 * (0.5 + 0.5 * n1);
+        let h = 0.42 + 0.36 * n2 * (0.5 + 0.5 * n1);
         let dry = 0.25 + 0.5 * vnoise(x * 0.05 - 9, z * 0.05 + 2);
         // tall susuki in the hiding zones, so the grass the player hides in really is tall
         const g = grassAt(x, z);
         if (g > 0) {
           const k = smooth(0, 0.35, g);
           dens = dens + (1 - dens) * k;
-          h = h + (0.62 + 0.25 * smooth(0.2, 1, g) + 0.1 * n2 - h) * k;
+          h = h + (0.95 + 0.35 * smooth(0.2, 1, g) + 0.12 * n2 - h) * k;
           dry = dry + (0.75 - dry) * k;
         }
         // stream banks: lush and taller, none in the water
         const sf = streamField(x, z);
         if (sf < 3.5) {
           const bank = smooth(0.1, 0.9, sf) * (1 - smooth(1.8, 3.5, sf));
-          h = Math.max(h, 0.3 + 0.25 * bank);
+          h = Math.max(h, 0.5 + 0.35 * bank);
           dens = Math.max(dens, 0.9 * bank);
           dry *= 0.5;
           if (sf < 0.15) dens = 0;
@@ -156,7 +156,7 @@ export class Grass {
         if (Math.hypot(x - START.x, z - START.z) < 3) dens *= 0.4;
         if (Math.hypot(x, z) > PLAY_RADIUS + 18) dens = 0;
         data[o] = Math.round(Math.min(1, Math.max(0, dens)) * 255);
-        data[o + 1] = Math.round(Math.min(1, h / 1.25) * 255);
+        data[o + 1] = Math.round(Math.min(1, h / 1.8) * 255);
         data[o + 2] = Math.round(Math.min(1, dry) * 255);
         data[o + 3] = 255;
       }
@@ -212,8 +212,8 @@ vec2 edge = abs(root - uCenter) / (uGrid * uSpacing * 0.5);
 float gfade = 1.0 - smoothstep(0.72, 0.97, max(edge.x, edge.y));
 float lodKeep = mix(1.0, 0.38, smoothstep(5.0, uGrid * uSpacing * 0.62, gdist));
 float alive = step(h1, gmap.r * lodKeep) * step(0.01, gfade);
-float tall = smoothstep(0.35, 0.65, gmap.g);
-float H = gmap.g * 1.25 * (0.55 + 0.75 * h4) * (0.25 + 0.75 * gfade) * alive;
+float tall = smoothstep(0.42, 0.62, gmap.g);
+float H = gmap.g * 1.8 * (0.55 + 0.75 * h4) * (0.25 + 0.75 * gfade) * alive;
 float plume = tall * step(h4, 0.09);           // a few tall stems carry a susuki seed head
 H *= 1.0 + 0.3 * plume;
 float W = mix(0.014, 0.026, h2) * mix(1.0, 1.35, tall) / sqrt(lodKeep) * alive;
@@ -296,7 +296,7 @@ vGT = gt;`)
     this._step(this.trail, playerPos, 0.35, dt, '_lastFoot');
     this._step(this.errTrail, errantPos, 0.5, dt, '_lastErr');
     const T = U.uTrail.value;
-    T[0].set(playerPos.x, playerPos.z, 1, 0.62);
+    T[0].set(playerPos.x, playerPos.z, 1, 0.78);
     for (let i = 1; i < TRAIL; i++) {
       const f = this.trail[i - 1];
       T[i].set(f.x, f.z, Math.exp(-f.age / 1.1) * 0.95, 0.55);
