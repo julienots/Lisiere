@@ -129,5 +129,5 @@ body:not(.touch) #btn-pause { display: none; }
 #powers .empty { opacity: 0.35; }
 body.touch #powers { display: none; }
 /* 狐火 (tap): a little left of 札, its glow cold blue */
-#btn-fox { right: calc(26vw + var(--safe-r)); bottom: calc(max(30vh, 6vh + 92px) + 52px + var(--safe-b)); font-family: 'Mincho', serif; font-size: 26px; color: #d6e4ff; text-shadow: 0 0 12px rgba(90,150,255,0.7); }
+#btn-fox { right: calc(15vw + var(--safe-r)); bottom: calc(3vh + max(15vh, 3vh + 46px) + 53px + var(--safe-b)); font-family: 'Mincho', serif; font-size: 26px; color: #d6e4ff; text-shadow: 0 0 12px rgba(90,150,255,0.7); }
 #pw-fox span { color: #cfe0ff; text-shadow: 0 0 10px rgba(90,150,255,0.6); }
