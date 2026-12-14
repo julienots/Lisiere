@@ -18,9 +18,9 @@ const SLOTS = TRAIL + 3;                 // + the Errant (now and two older posi
 // distances from the previous ring's radius to its own; neighbours cross-fade over a band, blade by blade.
 // Blades outside the view cone or outside their ring are dropped at the top of the vertex shader, cheaply.
 const DETAIL = {
-  high: [[0.05, 3.6, 4, 0.8], [0.085, 8.5, 4, 1.0], [0.15, 18, 2, 1.45]],
-  medium: [[0.058, 3.3, 3, 0.8], [0.098, 7.5, 3, 1.0], [0.18, 16, 2, 1.55]],
-  low: [[0.075, 2.8, 2, 0.85], [0.13, 6.5, 2, 1.05], [0.22, 13, 1, 1.6]],
+  high: [[0.05, 3.4, 4, 0.8], [0.09, 7.5, 4, 1.0], [0.21, 17, 2, 1.9]],
+  medium: [[0.06, 3.0, 3, 0.78], [0.105, 6.5, 3, 1.0], [0.25, 15, 2, 2.1]],
+  low: [[0.078, 2.6, 2, 0.85], [0.14, 5.8, 2, 1.05], [0.3, 12, 1, 2.2]],
 };
 
 function vnoise(x, z) {

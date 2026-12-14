@@ -8,7 +8,7 @@ import { Game } from './game/Game.js';
 
 const QUALITY = {
   low: { name: 'low', low: true, maxPixelRatio: 1.0, msaa: 0, halfFloat: true, dynamic: true, targetFps: 30 },
-  medium: { name: 'medium', low: false, maxPixelRatio: 1.5, msaa: 0, halfFloat: true, dynamic: true, targetFps: 50 },
+  medium: { name: 'medium', low: false, maxPixelRatio: 1.3, msaa: 0, halfFloat: true, dynamic: true, targetFps: 50 },
   high: { name: 'high', low: false, maxPixelRatio: 2.0, msaa: 4, halfFloat: true, dynamic: true, targetFps: 55 },
 };
 
