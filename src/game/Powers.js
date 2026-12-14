@@ -219,6 +219,7 @@ export class Powers {
     const flameGeo = new THREE.PlaneGeometry(1, 1);
     this.foxFlame = new THREE.Mesh(flameGeo, this.foxMat);
     this.foxFlame.frustumCulled = false; this.foxFlame.renderOrder = 13; this.foxFlame.visible = false;
+    scene.add(this.foxFlame);              // parked in the scene so the loading pass compiles its shader (no hitch on first cast)
     this.foxLight = { intensity: 0, color: FOX_COLOR.clone(), distance: 12, decay: 1.6 };
     this.foxPos = new THREE.Vector3();
     world._fireSources.push({ L: this.foxLight, pos: this.foxPos });

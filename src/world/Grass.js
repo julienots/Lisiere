@@ -1,6 +1,7 @@
-// Dense blade grass. One instanced blade mesh covers a patch that follows the camera, set ahead of it. Every blade
-// is anchored to a world cell, so the patch slides under the grass without moving it. Placement, height, wind and
-// trampling are done on the GPU:
+// Dense blade grass in three rings of detail around the camera (fine and tight at the feet, coarser and lighter out
+// in the fog), each an instanced blade mesh over a square patch set ahead of the camera. Every blade is anchored to
+// a world cell, so the patch slides under the grass without moving it. Placement, height, wind, trampling and the
+// hand-off between rings are done on the GPU:
 // - a density map holds how much grass grows where: tall susuki in the hiding zones, lush banks, short forest floor,
 //   bare paths and stones;
 // - the terrain heights are read in the shader, so each blade sits on the exact triangle the terrain draws;
@@ -13,11 +14,13 @@ const MAP_RES = 1;                       // density map: one texel per meter
 const TRAIL = 7;                         // footprints remembered for the player
 const SLOTS = TRAIL + 3;                 // + the Errant (now and two older positions)
 
-// far: the wide patch out to the fog. near: a second, much tighter carpet around the feet, where the eye is
+// rings of detail: [spacing (m), outer radius (m), blade segments, blade width factor]. Each ring covers the
+// distances from the previous ring's radius to its own; neighbours cross-fade over a band, blade by blade.
+// Blades outside the view cone or outside their ring are dropped at the top of the vertex shader, cheaply.
 const DETAIL = {
-  high: { grid: 250, spacing: 0.115, seg: 4, near: { grid: 156, spacing: 0.058, seg: 4 } },
-  medium: { grid: 196, spacing: 0.13, seg: 3, near: { grid: 104, spacing: 0.072, seg: 3 } },
-  low: { grid: 140, spacing: 0.155, seg: 2, near: { grid: 64, spacing: 0.092, seg: 2 } },
+  high: [[0.05, 3.6, 4, 0.8], [0.085, 8.5, 4, 1.0], [0.15, 18, 2, 1.45]],
+  medium: [[0.058, 3.3, 3, 0.8], [0.098, 7.5, 3, 1.0], [0.18, 16, 2, 1.55]],
+  low: [[0.075, 2.8, 2, 0.85], [0.13, 6.5, 2, 1.05], [0.22, 13, 1, 1.6]],
 };
 
 function vnoise(x, z) {
@@ -55,10 +58,9 @@ export class Grass {
       uTime: { value: 0 },
       uHeight: { value: this._heightTexture(terrain) },
       uDensity: { value: this._densityTexture(terrain) },
-      uCenter: { value: new THREE.Vector2() },
       uCam: { value: new THREE.Vector2() },
-      uSpacing: { value: 0.13 },
-      uGrid: { value: 196 },
+      uView: { value: new THREE.Vector3(1, 0, -1) },      // xy: horizontal forward, z: cos of the half view cone
+      uTrailR: { value: 0 },                                 // footprints all lie within this distance of the camera
       uTrail: { value: Array.from({ length: SLOTS }, () => new THREE.Vector4(0, 0, 0, 1)) },
       uWind: { value: new THREE.Vector2(0.8, 0.6).normalize() },
     };
@@ -66,35 +68,37 @@ export class Grass {
     this.errTrail = Array.from({ length: 3 }, () => ({ x: 0, z: 0, age: 99 }));
     this._lastFoot = null;
     this._lastErr = null;
-    // the near layer shares every texture, the clock, the wind and the footprints, but has its own grid
-    this.nearUniforms = { ...this.uniforms, uCenter: { value: new THREE.Vector2() }, uSpacing: { value: 0.06 }, uGrid: { value: 150 }, uSeed: { value: 23.17 } };
-    this.uniforms.uSeed = { value: 0 };
+    this.layers = [];
     this.group = new THREE.Group();
     this.setQuality(qualityName);
   }
 
   setQuality(name) {
     const d = DETAIL[name] || DETAIL.medium;
-    if (this.mesh && this.detail === d) return;
+    if (this.detail === d) return;
     this.detail = d;
-    for (const m of [this.mesh, this.nearMesh]) if (m) { this.group.remove(m); m.geometry.dispose(); }
-    if (!this.material) this.material = this._material(this.uniforms, 'far');
-    if (!this.nearMaterial) this.nearMaterial = this._material(this.nearUniforms, 'near');
-    const make = (L, U, mat, name) => {
-      const geo = bladeGeometry(L.seg);
-      geo.instanceCount = L.grid * L.grid;
-      U.uGrid.value = L.grid;
-      U.uSpacing.value = L.spacing;
-      const mesh = new THREE.Mesh(geo, mat);
+    for (const L of this.layers) { this.group.remove(L.mesh); L.mesh.geometry.dispose(); L.mesh.material.dispose(); }
+    this.layers = d.map(([spacing, rOut, seg, widthK], i) => {
+      const rIn = i ? d[i - 1][1] : 0;
+      // the square patch must hold the visible part of the ring: it is set ahead of the camera by half its size
+      const half = rOut * 1.02;
+      const grid = Math.ceil((half * 2) / spacing);
+      // each ring shares every texture, the clock, the wind and the footprints, but has its own grid
+      const U = {
+        ...this.uniforms,
+        uCenter: { value: new THREE.Vector2() },
+        uSpacing: { value: spacing }, uGrid: { value: grid }, uSeed: { value: i * 23.17 },
+        uRing: { value: new THREE.Vector4(rIn, rOut, i === d.length - 1 ? 1 : 0, widthK) },
+      };
+      const geo = bladeGeometry(seg);
+      geo.instanceCount = grid * grid;
+      const mesh = new THREE.Mesh(geo, this._material(U));
       mesh.frustumCulled = false;
-      mesh.name = name;
+      mesh.name = 'grass' + i;
+      mesh.renderOrder = i;                 // near ring first: it hides most of what the outer rings would shade
       this.group.add(mesh);
-      return mesh;
-    };
-    this.mesh = make(d, this.uniforms, this.material, 'grass');
-    this.nearMesh = make(d.near, this.nearUniforms, this.nearMaterial, 'grass-near');
-    this.half = d.grid * d.spacing * 0.5;
-    this.nearHalf = d.near.grid * d.near.spacing * 0.5;
+      return { mesh, U, half };
+    });
   }
 
   _heightTexture(T) {
@@ -105,7 +109,7 @@ export class Grass {
     return tex;
   }
 
-  // R: density, G: height (0..1 -> 0..1.8 m), B: dryness, A: unused
+  // R: density, G: height (0..1 -> 0..2 m), B: dryness, A: unused
   _densityTexture(T) {
     const S = Math.round((MAP_HALF * 2) / MAP_RES);
     const data = new Uint8Array(S * S * 4);
@@ -117,21 +121,21 @@ export class Grass {
         const n1 = vnoise(x * 0.11, z * 0.11), n2 = vnoise(x * 0.37 + 5, z * 0.37 - 3);
         // short forest floor, patchy
         let dens = smooth(0.2, 0.62, n1 * 0.7 + n2 * 0.3) * 0.4 + 0.6;
-        let h = 0.42 + 0.36 * n2 * (0.5 + 0.5 * n1);
+        let h = 0.5 + 0.42 * n2 * (0.5 + 0.5 * n1);
         let dry = 0.25 + 0.5 * vnoise(x * 0.05 - 9, z * 0.05 + 2);
         // tall susuki in the hiding zones, so the grass the player hides in really is tall
         const g = grassAt(x, z);
         if (g > 0) {
           const k = smooth(0, 0.35, g);
           dens = dens + (1 - dens) * k;
-          h = h + (0.95 + 0.35 * smooth(0.2, 1, g) + 0.12 * n2 - h) * k;
+          h = h + (1.08 + 0.4 * smooth(0.2, 1, g) + 0.12 * n2 - h) * k;
           dry = dry + (0.75 - dry) * k;
         }
         // stream banks: lush and taller, none in the water
         const sf = streamField(x, z);
         if (sf < 3.5) {
           const bank = smooth(0.1, 0.9, sf) * (1 - smooth(1.8, 3.5, sf));
-          h = Math.max(h, 0.5 + 0.35 * bank);
+          h = Math.max(h, 0.6 + 0.38 * bank);
           dens = Math.max(dens, 0.9 * bank);
           dry *= 0.5;
           if (sf < 0.15) dens = 0;
@@ -156,7 +160,7 @@ export class Grass {
         if (Math.hypot(x - START.x, z - START.z) < 3) dens *= 0.4;
         if (Math.hypot(x, z) > PLAY_RADIUS + 18) dens = 0;
         data[o] = Math.round(Math.min(1, Math.max(0, dens)) * 255);
-        data[o + 1] = Math.round(Math.min(1, h / 1.8) * 255);
+        data[o + 1] = Math.round(Math.min(1, h / 2.0) * 255);
         data[o + 2] = Math.round(Math.min(1, dry) * 255);
         data[o + 3] = 255;
       }
@@ -168,15 +172,17 @@ export class Grass {
     return tex;
   }
 
-  _material(U, layer) {
+  _material(U) {
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     const N = this.terrain.n, nv = N + 1;
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', /* glsl */`#include <common>
-uniform float uTime, uSpacing, uGrid, uSeed;
+uniform float uTime, uSpacing, uGrid, uSeed, uTrailR;
 uniform vec2 uCenter, uCam, uWind;
+uniform vec3 uView;
+uniform vec4 uRing;
 uniform sampler2D uHeight, uDensity;
 uniform vec4 uTrail[${SLOTS}];
 varying vec3 vGCol;
@@ -199,24 +205,28 @@ vec2 wcell = floor(uCenter / uSpacing) + gcell;
 vec2 hc = wcell + uSeed;
 float h1 = gHash(hc), h2 = gHash(hc + 17.31), h3 = gHash(hc + 41.7), h4 = gHash(hc - 9.13);
 vec2 root = (wcell + vec2(h2, h3)) * uSpacing;
+// ---- cheap rejection first: outside the view cone, or outside this ring (with a per-blade dithered edge, so
+// neighbouring rings hand over gradually: their blade densities add up to one across the band)
+vec2 toCam = root - uCam;
+float gdist = length(toCam);
+float hr = gHash(hc + 5.71);
+bool keep = (gdist < 1.3 || dot(toCam, uView.xy) > uView.z * gdist)
+  && gdist > uRing.x * (0.86 + 0.28 * hr) && (uRing.z > 0.5 ? gdist < uRing.y : gdist < uRing.y * (0.86 + 0.28 * gHash(hc - 3.3)));
 // real grass grows in tufts: pull each blade part way towards its tuft's heart
 vec2 tuft = floor(wcell / 5.0);
 vec2 tuftC = (tuft + vec2(gHash(tuft * 1.7 + 3.0 + uSeed), gHash(tuft * 1.3 - 7.0 + uSeed))) * 5.0 * uSpacing;
-vec4 gmap0 = texture2D(uDensity, (root + ${MAP_HALF.toFixed(1)}) / ${(MAP_HALF * 2).toFixed(1)});
+vec4 gmap0 = keep ? texture2D(uDensity, (root + ${MAP_HALF.toFixed(1)}) / ${(MAP_HALF * 2).toFixed(1)}) : vec4(0.0);
 root = mix(root, tuftC, 0.38 + 0.12 * smoothstep(0.35, 0.65, gmap0.g));
-vec4 gmap = texture2D(uDensity, (root + ${MAP_HALF.toFixed(1)}) / ${(MAP_HALF * 2).toFixed(1)});
-// thinner and wider blades with distance; fade out before the patch edge
-vec2 toCam = root - uCam;
-float gdist = length(toCam);
-vec2 edge = abs(root - uCenter) / (uGrid * uSpacing * 0.5);
-float gfade = 1.0 - smoothstep(0.72, 0.97, max(edge.x, edge.y));
-float lodKeep = mix(1.0, 0.38, smoothstep(5.0, uGrid * uSpacing * 0.62, gdist));
-float alive = step(h1, gmap.r * lodKeep) * step(0.01, gfade);
-float tall = smoothstep(0.42, 0.62, gmap.g);
-float H = gmap.g * 1.8 * (0.55 + 0.75 * h4) * (0.25 + 0.75 * gfade) * alive;
+vec4 gmap = keep ? texture2D(uDensity, (root + ${MAP_HALF.toFixed(1)}) / ${(MAP_HALF * 2).toFixed(1)}) : vec4(0.0);
+// the outermost ring thins out and shortens into the fog; its blades widen to keep the cover
+float gfade = uRing.z > 0.5 ? 1.0 - smoothstep(0.72, 1.0, gdist / uRing.y) : 1.0;
+float lodKeep = uRing.z > 0.5 ? mix(1.0, 0.5, smoothstep(uRing.x, uRing.y, gdist)) : 1.0;
+float alive = keep ? step(h1, gmap.r * lodKeep) * step(0.01, gfade) : 0.0;
+float tall = smoothstep(0.42, 0.6, gmap.g);
+float H = gmap.g * 2.0 * (0.55 + 0.75 * h4) * (0.25 + 0.75 * gfade) * alive;
 float plume = tall * step(h4, 0.09);           // a few tall stems carry a susuki seed head
 H *= 1.0 + 0.3 * plume;
-float W = mix(0.014, 0.026, h2) * mix(1.0, 1.35, tall) / sqrt(lodKeep) * alive;
+float W = mix(0.013, 0.025, h2) * mix(1.0, 1.35, tall) * uRing.w / sqrt(lodKeep) * alive;
 float yaw = h3 * 6.2832;
 vec3 gside = vec3(cos(yaw), 0.0, sin(yaw));
 // ---- lean: rest pose + travelling gusts + footprints
@@ -230,7 +240,7 @@ lean += uWind * 0.25 * plume * gust;
 lean *= 1.0 + 0.6 * plume;
 lean += vec2(-uWind.y, uWind.x) * sin(uTime * (3.1 + h2 * 2.0) + h1 * 30.0) * 0.05 * flex;
 vec2 press = vec2(0.0);
-if (alive > 0.5) for (int i = 0; i < ${SLOTS}; i++) {
+if (alive > 0.5 && gdist < uTrailR) for (int i = 0; i < ${SLOTS}; i++) {
   vec4 tr = uTrail[i];
   vec2 dv = root - tr.xy;
   float d = length(dv);
@@ -254,7 +264,9 @@ bladeP += gside * position.x * W * wprof;
 vec3 tang = vec3(gdir.x * sin(ga), cos(ga), gdir.y * sin(ga));
 vec3 bn = normalize(cross(gside, tang));
 if (dot(bn, cameraPosition - bladeP) < 0.0) bn = -bn;
-vec3 objectNormal = normalize(mix(bn, vec3(0.0, 1.0, 0.0), 0.72 - 0.3 * tall));
+// a real blade is folded along its midrib: the two halves face slightly apart, so light grades across it
+bn = normalize(bn + gside * position.x * 0.55 * (1.0 - gt));
+vec3 objectNormal = normalize(mix(bn, vec3(0.0, 1.0, 0.0), 0.62 - 0.3 * tall));
 #ifdef USE_TANGENT
 vec3 objectTangent = vec3(1.0, 0.0, 0.0);
 #endif
@@ -262,21 +274,27 @@ vec3 objectTangent = vec3(1.0, 0.0, 0.0);
 vec3 cRoot = mix(vec3(0.05, 0.043, 0.028), vec3(0.03, 0.03, 0.018), tall);
 vec3 cGreen = mix(vec3(0.075, 0.095, 0.035), vec3(0.11, 0.115, 0.045), h2);
 vec3 cDry = mix(vec3(0.17, 0.14, 0.075), vec3(0.22, 0.19, 0.11), h4);
-vec3 cTip = mix(cGreen, cDry, clamp(gmap.b * 1.2 - 0.15 + (h1 - 0.5) * 0.3, 0.0, 1.0));
+float tuftH = gHash(tuft * 0.73 + 11.0);         // whole tufts share a tint: greener or more seared
+float dead = step(0.93, gHash(hc + 71.3));                        // a few dead brown blades among the living
+vec3 cTip = mix(cGreen, cDry, clamp(gmap.b * 1.2 - 0.15 + (h1 - 0.5) * 0.3 + (tuftH - 0.5) * 0.45 + dead * 0.6, 0.0, 1.0));
+cTip *= mix(0.8, 1.12, tuftH) * (1.0 - 0.15 * dead);
 vGCol = mix(cRoot, cTip, smoothstep(0.0, 0.85, gt));
 vGCol = mix(vGCol, mix(vec3(0.2, 0.18, 0.14), vec3(0.25, 0.22, 0.17), h2), plume * smoothstep(0.55, 0.85, gt));
 vGT = gt;`)
         .replace('#include <begin_vertex>', 'vec3 transformed = bladeP;');
       // blades right against the lantern would blow out to white: compress very strong light only
       const lit = THREE.ShaderChunk.lights_lambert_pars_fragment.replace('vec3 irradiance = dotNL * directLight.color;',
-        'vec3 irradiance = dotNL * directLight.color / ( 1.0 + dot( directLight.color, vec3( 0.3333 ) ) * 0.35 );');
+        `vec3 dlc = directLight.color / ( 1.0 + dot( directLight.color, vec3( 0.3333 ) ) * 0.35 );
+	// thin blades let light through: a blade between the eye and a flame glows at its edges
+	float backLit = pow( saturate( dot( geometryViewDir, -directLight.direction ) ), 3.0 ) * vGT;
+	vec3 irradiance = ( dotNL + backLit * 0.55 ) * dlc;`);
       sh.fragmentShader = sh.fragmentShader
         .replace('#include <lights_lambert_pars_fragment>', lit)
         .replace('#include <common>', '#include <common>\nvarying vec3 vGCol;\nvarying float vGT;')
         .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse * vGCol * 1.5, opacity );')
         .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize( vNormal ); vec3 nonPerturbedNormal = normal;');
     };
-    m.customProgramCacheKey = () => 'grass-' + layer + SLOTS;
+    m.customProgramCacheKey = () => 'grass-' + SLOTS;     // one program for every ring: only the uniforms differ
     return m;
   }
 
@@ -287,11 +305,16 @@ vGT = gt;`)
     // patch ahead of the camera so fewer blades sit behind it
     const fwd = camera.getWorldDirection(this._fwd || (this._fwd = new THREE.Vector3()));
     const fl = Math.hypot(fwd.x, fwd.z) || 1;
-    const ahead = this.half * 0.55;
-    U.uCenter.value.set(camera.position.x + fwd.x / fl * ahead, camera.position.z + fwd.z / fl * ahead);
-    const na = this.nearHalf * 0.5;
-    this.nearUniforms.uCenter.value.set(camera.position.x + fwd.x / fl * na, camera.position.z + fwd.z / fl * na);
+    const fx = fwd.x / fl, fz = fwd.z / fl;
+    for (const L of this.layers) {
+      const a = L.half * 0.5;
+      L.U.uCenter.value.set(camera.position.x + fx * a, camera.position.z + fz * a);
+    }
     U.uCam.value.set(camera.position.x, camera.position.z);
+    // horizontal half view cone, widened for blade height and head bob; looking steeply down, keep everything
+    const halfH = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) * camera.aspect) + 0.32;
+    const pitch = Math.asin(Math.max(-1, Math.min(1, fwd.y)));
+    U.uView.value.set(fx, fz, pitch < -0.95 || halfH >= Math.PI ? -2 : Math.cos(halfH));
     // footprints: drop one every 0.35 m, they age out over ~2.5 s
     this._step(this.trail, playerPos, 0.35, dt, '_lastFoot');
     this._step(this.errTrail, errantPos, 0.5, dt, '_lastErr');
@@ -305,6 +328,10 @@ vGT = gt;`)
       T[TRAIL].set(errantPos.x, errantPos.z, 1, 1.0);
       for (let i = 0; i < 2; i++) { const f = this.errTrail[i]; T[TRAIL + 1 + i].set(f.x, f.z, Math.exp(-f.age / 1.4), 0.85); }
     } else for (let i = 0; i < 3; i++) T[TRAIL + i].z = 0;
+    // blades further than every live footprint skip the trampling loop
+    let r = 0;
+    for (const t of T) if (t.z > 0.01) r = Math.max(r, Math.hypot(t.x - camera.position.x, t.y - camera.position.z) + t.w + 0.2);
+    U.uTrailR.value = r;
   }
 
   _step(trail, pos, every, dt, key) {
