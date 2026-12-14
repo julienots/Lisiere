@@ -13,10 +13,11 @@ const MAP_RES = 1;                       // density map: one texel per meter
 const TRAIL = 7;                         // footprints remembered for the player
 const SLOTS = TRAIL + 3;                 // + the Errant (now and two older positions)
 
+// far: the wide patch out to the fog. near: a second, much tighter carpet around the feet, where the eye is
 const DETAIL = {
-  high: { grid: 250, spacing: 0.115, seg: 4 },
-  medium: { grid: 196, spacing: 0.13, seg: 3 },
-  low: { grid: 140, spacing: 0.155, seg: 2 },
+  high: { grid: 250, spacing: 0.115, seg: 4, near: { grid: 156, spacing: 0.058, seg: 4 } },
+  medium: { grid: 196, spacing: 0.13, seg: 3, near: { grid: 104, spacing: 0.072, seg: 3 } },
+  low: { grid: 140, spacing: 0.155, seg: 2, near: { grid: 64, spacing: 0.092, seg: 2 } },
 };
 
 function vnoise(x, z) {
@@ -65,6 +66,9 @@ export class Grass {
     this.errTrail = Array.from({ length: 3 }, () => ({ x: 0, z: 0, age: 99 }));
     this._lastFoot = null;
     this._lastErr = null;
+    // the near layer shares every texture, the clock, the wind and the footprints, but has its own grid
+    this.nearUniforms = { ...this.uniforms, uCenter: { value: new THREE.Vector2() }, uSpacing: { value: 0.06 }, uGrid: { value: 150 }, uSeed: { value: 23.17 } };
+    this.uniforms.uSeed = { value: 0 };
     this.group = new THREE.Group();
     this.setQuality(qualityName);
   }
@@ -73,17 +77,24 @@ export class Grass {
     const d = DETAIL[name] || DETAIL.medium;
     if (this.mesh && this.detail === d) return;
     this.detail = d;
-    if (this.mesh) { this.group.remove(this.mesh); this.mesh.geometry.dispose(); }
-    const geo = bladeGeometry(d.seg);
-    geo.instanceCount = d.grid * d.grid;
-    this.uniforms.uGrid.value = d.grid;
-    this.uniforms.uSpacing.value = d.spacing;
-    if (!this.material) this.material = this._material();
-    this.mesh = new THREE.Mesh(geo, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.name = 'grass';
-    this.group.add(this.mesh);
+    for (const m of [this.mesh, this.nearMesh]) if (m) { this.group.remove(m); m.geometry.dispose(); }
+    if (!this.material) this.material = this._material(this.uniforms, 'far');
+    if (!this.nearMaterial) this.nearMaterial = this._material(this.nearUniforms, 'near');
+    const make = (L, U, mat, name) => {
+      const geo = bladeGeometry(L.seg);
+      geo.instanceCount = L.grid * L.grid;
+      U.uGrid.value = L.grid;
+      U.uSpacing.value = L.spacing;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.frustumCulled = false;
+      mesh.name = name;
+      this.group.add(mesh);
+      return mesh;
+    };
+    this.mesh = make(d, this.uniforms, this.material, 'grass');
+    this.nearMesh = make(d.near, this.nearUniforms, this.nearMaterial, 'grass-near');
     this.half = d.grid * d.spacing * 0.5;
+    this.nearHalf = d.near.grid * d.near.spacing * 0.5;
   }
 
   _heightTexture(T) {
@@ -105,8 +116,8 @@ export class Grass {
         const o = (j * S + i) * 4;
         const n1 = vnoise(x * 0.11, z * 0.11), n2 = vnoise(x * 0.37 + 5, z * 0.37 - 3);
         // short forest floor, patchy
-        let dens = smooth(0.28, 0.68, n1 * 0.7 + n2 * 0.3) * 0.88 + 0.1;
-        let h = 0.18 + 0.2 * n2 * (0.5 + 0.5 * n1);
+        let dens = smooth(0.2, 0.62, n1 * 0.7 + n2 * 0.3) * 0.4 + 0.6;
+        let h = 0.24 + 0.24 * n2 * (0.5 + 0.5 * n1);
         let dry = 0.25 + 0.5 * vnoise(x * 0.05 - 9, z * 0.05 + 2);
         // tall susuki in the hiding zones, so the grass the player hides in really is tall
         const g = grassAt(x, z);
@@ -157,15 +168,14 @@ export class Grass {
     return tex;
   }
 
-  _material() {
+  _material(U, layer) {
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
-    const U = this.uniforms;
     const N = this.terrain.n, nv = N + 1;
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, U);
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', /* glsl */`#include <common>
-uniform float uTime, uSpacing, uGrid;
+uniform float uTime, uSpacing, uGrid, uSeed;
 uniform vec2 uCenter, uCam, uWind;
 uniform sampler2D uHeight, uDensity;
 uniform vec4 uTrail[${SLOTS}];
@@ -186,11 +196,12 @@ float gGround(vec2 w) {
 float gid = float(gl_InstanceID);
 vec2 gcell = vec2(mod(gid, uGrid), floor(gid / uGrid)) - uGrid * 0.5;
 vec2 wcell = floor(uCenter / uSpacing) + gcell;
-float h1 = gHash(wcell), h2 = gHash(wcell + 17.31), h3 = gHash(wcell + 41.7), h4 = gHash(wcell - 9.13);
+vec2 hc = wcell + uSeed;
+float h1 = gHash(hc), h2 = gHash(hc + 17.31), h3 = gHash(hc + 41.7), h4 = gHash(hc - 9.13);
 vec2 root = (wcell + vec2(h2, h3)) * uSpacing;
 // real grass grows in tufts: pull each blade part way towards its tuft's heart
 vec2 tuft = floor(wcell / 5.0);
-vec2 tuftC = (tuft + vec2(gHash(tuft * 1.7 + 3.0), gHash(tuft * 1.3 - 7.0))) * 5.0 * uSpacing;
+vec2 tuftC = (tuft + vec2(gHash(tuft * 1.7 + 3.0 + uSeed), gHash(tuft * 1.3 - 7.0 + uSeed))) * 5.0 * uSpacing;
 vec4 gmap0 = texture2D(uDensity, (root + ${MAP_HALF.toFixed(1)}) / ${(MAP_HALF * 2).toFixed(1)});
 root = mix(root, tuftC, 0.38 + 0.12 * smoothstep(0.35, 0.65, gmap0.g));
 vec4 gmap = texture2D(uDensity, (root + ${MAP_HALF.toFixed(1)}) / ${(MAP_HALF * 2).toFixed(1)});
@@ -227,6 +238,7 @@ if (alive > 0.5) for (int i = 0; i < ${SLOTS}; i++) {
   press += (dv / max(d, 1e-3)) * f;
 }
 float pl = length(press);
+H *= 1.0 - 0.42 * clamp(pl, 0.0, 1.0);                 // trodden blades are crushed, so the trail reads in thick grass
 if (pl > 0.0) lean = mix(lean, press / pl * 1.45, clamp(pl, 0.0, 1.0));
 float phi = clamp(length(lean), 0.0, 1.5);
 vec2 gdir = phi > 1e-4 ? lean / max(length(lean), 1e-4) : vec2(1.0, 0.0);
@@ -255,12 +267,16 @@ vGCol = mix(cRoot, cTip, smoothstep(0.0, 0.85, gt));
 vGCol = mix(vGCol, mix(vec3(0.2, 0.18, 0.14), vec3(0.25, 0.22, 0.17), h2), plume * smoothstep(0.55, 0.85, gt));
 vGT = gt;`)
         .replace('#include <begin_vertex>', 'vec3 transformed = bladeP;');
+      // blades right against the lantern would blow out to white: compress very strong light only
+      const lit = THREE.ShaderChunk.lights_lambert_pars_fragment.replace('vec3 irradiance = dotNL * directLight.color;',
+        'vec3 irradiance = dotNL * directLight.color / ( 1.0 + dot( directLight.color, vec3( 0.3333 ) ) * 0.35 );');
       sh.fragmentShader = sh.fragmentShader
+        .replace('#include <lights_lambert_pars_fragment>', lit)
         .replace('#include <common>', '#include <common>\nvarying vec3 vGCol;\nvarying float vGT;')
         .replace('vec4 diffuseColor = vec4( diffuse, opacity );', 'vec4 diffuseColor = vec4( diffuse * vGCol * 1.5, opacity );')
         .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize( vNormal ); vec3 nonPerturbedNormal = normal;');
     };
-    m.customProgramCacheKey = () => 'grass-' + SLOTS;
+    m.customProgramCacheKey = () => 'grass-' + layer + SLOTS;
     return m;
   }
 
@@ -273,6 +289,8 @@ vGT = gt;`)
     const fl = Math.hypot(fwd.x, fwd.z) || 1;
     const ahead = this.half * 0.55;
     U.uCenter.value.set(camera.position.x + fwd.x / fl * ahead, camera.position.z + fwd.z / fl * ahead);
+    const na = this.nearHalf * 0.5;
+    this.nearUniforms.uCenter.value.set(camera.position.x + fwd.x / fl * na, camera.position.z + fwd.z / fl * na);
     U.uCam.value.set(camera.position.x, camera.position.z);
     // footprints: drop one every 0.35 m, they age out over ~2.5 s
     this._step(this.trail, playerPos, 0.35, dt, '_lastFoot');
